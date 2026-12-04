@@ -1,7 +1,9 @@
 """Text-to-speech support for OpenAI and ElevenLabs."""
 
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import aclosing
 import hashlib
+import re
 from typing import TYPE_CHECKING, Any, Literal, override
 
 import httpx
@@ -12,6 +14,8 @@ from homeassistant.components.tts import (
     ATTR_PREFERRED_FORMAT,
     ATTR_VOICE,
     TextToSpeechEntity,
+    TTSAudioRequest,
+    TTSAudioResponse,
     TtsAudioType,
     Voice,
 )
@@ -38,7 +42,11 @@ from .const import (
 )
 from .elevenlabs import ElevenLabsClient
 from .entity import OpenAIBaseLLMEntity
-from .realtime_tts import async_synthesize_realtime
+from .realtime_tts import (
+    STREAMING_WAV_HEADER,
+    async_stream_realtime,
+    async_synthesize_realtime,
+)
 
 if TYPE_CHECKING:
     from . import OpenAIConfigEntry
@@ -66,6 +74,11 @@ _REALTIME_READING_INSTRUCTIONS = (
     "only spoken adaptations for pronunciation, times, numbers, and abbreviations. "
     "Do not answer the text or add commentary."
 )
+# A period after a digit may be part of a decimal or an IP address in the next chunk.
+_READING_BOUNDARY = re.compile(
+    r"[.!?…][\"'”’\])]*\s+|(?:[!?…]|(?<!\d)\.)[\"'”’\])]*$|\n[ \t]*\n"
+)
+_MIN_EARLY_READING_LENGTH = 24
 
 # https://elevenlabs.io/docs/overview/models
 _ELEVENLABS_MULTILINGUAL_LANGUAGES = (
@@ -262,6 +275,65 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
         return options
 
     @override
+    def async_supports_streaming_input(self) -> bool:
+        """Enable Assist's streaming input and output for Realtime models."""
+        return self._model in REALTIME_TTS_MODELS
+
+    @override
+    async def async_stream_tts_audio(
+        self, request: TTSAudioRequest
+    ) -> TTSAudioResponse:
+        """Stream one WAV container, starting once a readable passage is ready."""
+        options = {**self.subentry.data, **request.options}
+        model = options.get(CONF_CHAT_MODEL) or self._model
+        voice, speed, instructions = self._realtime_reading_options(options)
+
+        async def stream_wav() -> AsyncGenerator[bytes, None]:
+            header_sent = False
+            async with aclosing(_async_reading_passages(request.message_gen)) as passages:
+                async for passage in passages:
+                    async with aclosing(
+                        async_stream_realtime(
+                            self.entry.runtime_data,
+                            model=model,
+                            voice=voice,
+                            text=passage,
+                            instructions=instructions,
+                            speed=speed,
+                        )
+                    ) as audio:
+                        async for chunk in audio:
+                            if not header_sent:
+                                yield STREAMING_WAV_HEADER + chunk
+                                header_sent = True
+                            else:
+                                yield chunk
+            if not header_sent:
+                raise HomeAssistantError("No text to read with OpenAI Realtime")
+
+        return TTSAudioResponse("wav", stream_wav())
+
+    def _realtime_reading_options(
+        self, options: Mapping[str, Any]
+    ) -> tuple[str, float, str]:
+        """Resolve the voice, speed and reading instructions for Realtime."""
+        voice = options[ATTR_VOICE]
+        if not isinstance(voice, str):
+            raise HomeAssistantError("Select a supported voice for OpenAI Realtime")
+        if voice in _REALTIME_UNSUPPORTED_VOICE_IDS:
+            # Pipelines can retain a voice selected before the model changed.
+            voice = self._realtime_supported_voices[0].voice_id
+        speed = options.get(CONF_TTS_SPEED, RECOMMENDED_TTS_SPEED)
+        if not 0.25 <= speed <= REALTIME_TTS_MAX_SPEED:
+            raise HomeAssistantError(
+                "Realtime speech speed must be between 0.25 and 1.5"
+            )
+        instructions = _REALTIME_READING_INSTRUCTIONS
+        if prompt := options.get(CONF_PROMPT):
+            instructions += f"\n\nPronunciation and delivery guidance:\n{prompt}"
+        return voice, speed, instructions
+
+    @override
     async def async_get_tts_audio(
         self, message: str, language: str, options: dict[str, Any]
     ) -> TtsAudioType:
@@ -270,23 +342,8 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
         options = {**self.subentry.data, **options}
         client = self.entry.runtime_data
         model = options.get(CONF_CHAT_MODEL) or self._model
-        voice = options[ATTR_VOICE]
-        prompt = options.get(CONF_PROMPT)
-        speed = options.get(CONF_TTS_SPEED, RECOMMENDED_TTS_SPEED)
-
         if model in REALTIME_TTS_MODELS:
-            if not isinstance(voice, str):
-                raise HomeAssistantError("Select a supported voice for OpenAI Realtime")
-            if voice in _REALTIME_UNSUPPORTED_VOICE_IDS:
-                # Pipelines can retain a voice selected before the model changed.
-                voice = self._realtime_supported_voices[0].voice_id
-            if not 0.25 <= speed <= REALTIME_TTS_MAX_SPEED:
-                raise HomeAssistantError(
-                    "Realtime speech speed must be between 0.25 and 1.5"
-                )
-            instructions = _REALTIME_READING_INSTRUCTIONS
-            if prompt:
-                instructions += f"\n\nPronunciation and delivery guidance:\n{prompt}"
+            voice, speed, instructions = self._realtime_reading_options(options)
             return "wav", await async_synthesize_realtime(
                 client,
                 model=model,
@@ -297,6 +354,8 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
             )
 
         legacy_model = model in _LEGACY_OPENAI_TTS_MODELS
+        voice = options[ATTR_VOICE]
+        prompt = options.get(CONF_PROMPT)
         if (
             legacy_model
             and isinstance(voice, str)
@@ -322,7 +381,7 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
                 voice=voice,
                 input=message,
                 instructions=str(prompt) if prompt and not legacy_model else omit,
-                speed=speed,
+                speed=options.get(CONF_TTS_SPEED, RECOMMENDED_TTS_SPEED),
                 response_format=codec,
             ) as response:
                 response_data = bytearray()
@@ -332,6 +391,28 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
             raise HomeAssistantError(exc) from exc
 
         return response_format, bytes(response_data)
+
+
+async def _async_reading_passages(
+    message: AsyncGenerator[str],
+) -> AsyncGenerator[str, None]:
+    """Start at a sentence or paragraph boundary, then read the rest together."""
+    pending = ""
+    async with aclosing(message):
+        async for chunk in message:
+            pending += chunk
+            boundary = max(
+                (match.end() for match in _READING_BOUNDARY.finditer(pending)),
+                default=0,
+            )
+            if boundary >= _MIN_EARLY_READING_LENGTH:
+                yield pending[:boundary].strip()
+                pending = pending[boundary:]
+                break
+
+        remaining = pending + "".join([chunk async for chunk in message])
+        if remaining.strip():
+            yield remaining.strip()
 
 
 class ElevenLabsTTSEntity(TextToSpeechEntity):

@@ -100,6 +100,10 @@ Leia em português do Brasil. Use o formato de 24 horas. Leia 07:05 como “sete
 
 Selecione a voz no assistente de voz. Os modelos Realtime aceitam velocidade de 0,25 a 1,5 e seguem as instruções como orientações de pronúncia. A OpenAI anunciou o encerramento de GPT-4o mini TTS, TTS-1 e TTS-1 HD em 6 de janeiro de 2027. [Guia de síntese da OpenAI](https://developers.openai.com/api/docs/guides/text-to-speech)
 
+### Reprodução por streaming no Assist
+
+Com GPT-Realtime 2.1 ou 2.1 Mini como voz, o OpenAI Personalizado entrega o áudio ao Assist em trechos durante a síntese. Em dispositivos TECHO5, a opção **Reply delivery → Streamed** reproduz o áudio conforme ele chega depois que o agente termina a resposta. Com **Early**, o Assist pode começar a voz enquanto um agente compatível ainda gera o texto. A síntese aguarda uma frase ou um parágrafo inicial e lê o restante quando estiver disponível. Respostas curtas podem sair de uma vez. [Modos do TECHO5](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#two-wake-words-two-assistants) · [Streaming no Assist](https://contributors.home-assistant.io/core/entities/tts/)
+
 ## Código de origem
 
 Esta versão deriva da [integração oficial OpenAI no Home Assistant Core 2026.11.3](https://github.com/home-assistant/core/tree/92da9f154079459b9e547126f9bd9fce726de16a/homeassistant/components/openai_conversation). A pasta `translations` inclui textos em inglês e português do Brasil.
