@@ -4,7 +4,6 @@ Adapted for the Hass OpenAI custom integration.
 """
 
 import logging
-from typing import Any
 
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.helpers import llm
@@ -27,12 +26,21 @@ PROVIDER_OPENAI = "openai"
 PROVIDER_ELEVENLABS = "elevenlabs"
 
 CONF_BASE_URL = "base_url"
+CONF_AREA_INSTRUCTIONS = "area_instructions"
 CONF_CHAT_MODEL = "chat_model"
+CONF_DEVICE_INSTRUCTIONS = "device_instructions"
 CONF_IMAGE_MODEL = "image_model"
 CONF_CODE_INTERPRETER = "code_interpreter"
 CONF_ELEVENLABS_API_KEY = "elevenlabs_api_key"
 CONF_ELEVENLABS_VOICE_ID = "elevenlabs_voice_id"
 CONF_MAX_TOKENS = "max_tokens"
+CONF_ORIGIN_RULES = "rules"
+CONF_ORIGIN_TARGET = "target"
+CONF_ORIGIN_TEXT = "instructions"
+CONF_CONVERSATION_DECISIONS = "conversation_decisions"
+CONF_DECISIONS_ENABLED = "enabled"
+CONF_DECISION_QUESTIONS = "questions"
+CONF_DECISION_CHOICES = "choices"
 CONF_PRO_MODE = "pro_mode"
 CONF_PROVIDER = "provider"
 CONF_REASONING_EFFORT = "reasoning_effort"
@@ -40,6 +48,8 @@ CONF_REASONING_SUMMARY = "reasoning_summary"
 CONF_RECOMMENDED = "recommended"
 CONF_STORE_RESPONSES = "store_responses"
 CONF_SERVICE_TIER = "service_tier"
+CONF_STT_LANGUAGE_MODE = "stt_language_mode"
+CONF_STT_PREFERRED_LANGUAGE = "stt_preferred_language"
 CONF_TEMPERATURE = "temperature"
 CONF_TOP_P = "top_p"
 CONF_TTS_SPEED = "tts_speed"
@@ -62,7 +72,8 @@ RECOMMENDED_REASONING_EFFORT = "low"
 RECOMMENDED_STORE_RESPONSES = False
 RECOMMENDED_REASONING_SUMMARY = "auto"
 RECOMMENDED_SERVICE_TIER = "auto"
-RECOMMENDED_STT_MODEL = "gpt-4o-mini-transcribe"
+DEFAULT_STT_MODEL = "gpt-4o-mini-transcribe"
+RECOMMENDED_STT_MODEL = "gpt-transcribe"
 RECOMMENDED_TEMPERATURE = 1.0
 RECOMMENDED_TOP_P = 1.0
 RECOMMENDED_TTS_MODEL = "gpt-4o-mini-tts"
@@ -137,11 +148,15 @@ RECOMMENDED_AI_TASK_OPTIONS = {
 RECOMMENDED_EVALUATION_OPTIONS = {
     CONF_CHAT_MODEL: RECOMMENDED_DECISION_MODEL,
 }
-RECOMMENDED_STT_OPTIONS: dict[str, Any] = {}
+RECOMMENDED_STT_OPTIONS = {CONF_CHAT_MODEL: RECOMMENDED_STT_MODEL}
 RECOMMENDED_TTS_OPTIONS = {
     CONF_PROMPT: "",
     CONF_CHAT_MODEL: RECOMMENDED_TTS_MODEL,
 }
+
+STT_LANGUAGE_PIPELINE = "pipeline"
+STT_LANGUAGE_AUTO = "auto"
+STT_LANGUAGE_PREFERRED = "preferred"
 
 SUPPORTED_ULTRAFAST_MODELS = frozenset(
     {

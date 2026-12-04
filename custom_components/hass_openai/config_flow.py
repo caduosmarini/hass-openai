@@ -36,8 +36,14 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import llm
 from homeassistant.helpers.field_visibility import FieldCondition
 from homeassistant.helpers.selector import (
+    AreaSelector,
+    DeviceSelector,
+    LanguageSelector,
+    LanguageSelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
+    ObjectSelector,
+    Selector,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -51,19 +57,30 @@ from homeassistant.helpers.typing import VolDictType
 
 from . import create_client, get_base_url
 from .const import (
+    CONF_AREA_INSTRUCTIONS,
     CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_CODE_INTERPRETER,
+    CONF_CONVERSATION_DECISIONS,
+    CONF_DECISION_CHOICES,
+    CONF_DECISION_QUESTIONS,
+    CONF_DECISIONS_ENABLED,
+    CONF_DEVICE_INSTRUCTIONS,
     CONF_ELEVENLABS_API_KEY,
     CONF_ELEVENLABS_VOICE_ID,
     CONF_IMAGE_MODEL,
     CONF_MAX_TOKENS,
+    CONF_ORIGIN_RULES,
+    CONF_ORIGIN_TARGET,
+    CONF_ORIGIN_TEXT,
     CONF_PRO_MODE,
     CONF_PROVIDER,
     CONF_REASONING_EFFORT,
     CONF_REASONING_SUMMARY,
     CONF_RECOMMENDED,
     CONF_SERVICE_TIER,
+    CONF_STT_LANGUAGE_MODE,
+    CONF_STT_PREFERRED_LANGUAGE,
     CONF_STORE_RESPONSES,
     CONF_TEMPERATURE,
     CONF_TOP_P,
@@ -84,6 +101,7 @@ from .const import (
     DEFAULT_ELEVENLABS_TTS_MODEL,
     DEFAULT_ENTRY_TITLE,
     DEFAULT_EVALUATION_NAME,
+    DEFAULT_STT_MODEL,
     DEFAULT_STT_NAME,
     DEFAULT_STT_PROMPT,
     DEFAULT_TTS_NAME,
@@ -115,6 +133,9 @@ from .const import (
     RECOMMENDED_WEB_SEARCH_CONTEXT_SIZE,
     RECOMMENDED_WEB_SEARCH_INLINE_CITATIONS,
     RECOMMENDED_WEB_SEARCH_USER_LOCATION,
+    STT_LANGUAGE_AUTO,
+    STT_LANGUAGE_PIPELINE,
+    STT_LANGUAGE_PREFERRED,
     SUPPORTED_ULTRAFAST_MODELS,
     UNSUPPORTED_CODE_INTERPRETER_MODELS,
     UNSUPPORTED_FLEX_SERVICE_TIERS_MODELS,
@@ -123,11 +144,113 @@ from .const import (
     UNSUPPORTED_PRIORITY_SERVICE_TIERS_MODELS,
     UNSUPPORTED_WEB_SEARCH_MODELS,
 )
+from .decisions import conversation_questions
 
 _LOGGER = logging.getLogger(__name__)
 CONF_REMOVE_ELEVENLABS_KEY = "remove_elevenlabs_key"
 CONF_CUSTOM_AUDIO_MODEL = "custom_audio_model"
 OTHER_AUDIO_MODEL = "__other__"
+
+CHAT_MODELS = (
+    "gpt-6-luna",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-5.6-sol",
+    "gpt-5.4-mini",
+    RECOMMENDED_CHAT_MODEL,
+)
+IMAGE_MODELS = (
+    "gpt-image-2.6-flare",
+    "gpt-image-2.6-sunburst",
+    RECOMMENDED_IMAGE_MODEL,
+    "gpt-image-2.5-sunburst",
+    "gpt-image-2",
+    "gpt-image-1.5",
+    "gpt-image-1-mini",
+)
+
+
+def _model_selector(models: tuple[str, ...]) -> SelectSelector:
+    """Offer model presets and allow a compatible model ID from another provider."""
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=list(models),
+            mode=SelectSelectorMode.DROPDOWN,
+            translation_key="model",
+            custom_value=True,
+        )
+    )
+
+
+def _origin_instructions_section(
+    target_selector: Selector[Any], translation_key: str
+) -> data_entry_flow.section:
+    """Build a repeatable list of instructions with a registry-backed target."""
+    return data_entry_flow.section(
+        probatio.Schema(
+            {
+                probatio.Optional(CONF_ORIGIN_RULES, default=list): ObjectSelector(
+                    {
+                        "fields": {
+                            CONF_ORIGIN_TARGET: {
+                                "required": True,
+                                "selector": target_selector,
+                            },
+                            CONF_ORIGIN_TEXT: {
+                                "required": True,
+                                "selector": TextSelector(
+                                    TextSelectorConfig(multiline=True)
+                                ),
+                            },
+                        },
+                        "multiple": True,
+                        "label_field": CONF_ORIGIN_TARGET,
+                        "description_field": CONF_ORIGIN_TEXT,
+                        "translation_key": translation_key,
+                    }
+                )
+            }
+        ),
+        {"collapsed": True},
+    )
+
+
+def _conversation_decisions_section() -> data_entry_flow.section:
+    """Build the optional Decisions configuration for a conversation agent."""
+    return data_entry_flow.section(
+        probatio.Schema(
+            {
+                probatio.Optional(CONF_DECISIONS_ENABLED, default=False): bool,
+                probatio.Optional(CONF_DECISION_QUESTIONS, default=list): ObjectSelector(
+                    {
+                        "fields": {
+                            CONF_NAME: {"required": True, "selector": TextSelector()},
+                            CONF_ORIGIN_TEXT: {
+                                "required": True,
+                                "selector": TextSelector(
+                                    TextSelectorConfig(multiline=True)
+                                ),
+                            },
+                            CONF_DECISION_CHOICES: {
+                                "selector": TextSelector(
+                                    TextSelectorConfig(multiline=True)
+                                ),
+                            },
+                        },
+                        "multiple": True,
+                        "label_field": CONF_NAME,
+                        "description_field": CONF_ORIGIN_TEXT,
+                        "translation_key": "conversation_decision_question",
+                    }
+                ),
+            }
+        ),
+        {"collapsed": True},
+    )
+
 
 STEP_REAUTH_DATA_SCHEMA = probatio.Schema(
     {
@@ -422,6 +545,15 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                             )
                         },
                     ): TemplateSelector(),
+                    probatio.Optional(CONF_AREA_INSTRUCTIONS): _origin_instructions_section(
+                        AreaSelector(), "area_instruction_rule"
+                    ),
+                    probatio.Optional(CONF_DEVICE_INSTRUCTIONS): _origin_instructions_section(
+                        DeviceSelector(), "device_instruction_rule"
+                    ),
+                    probatio.Optional(CONF_CONVERSATION_DECISIONS): (
+                        _conversation_decisions_section()
+                    ),
                     probatio.Optional(CONF_LLM_HASS_API): SelectSelector(
                         SelectSelectorConfig(
                             options=hass_apis,
@@ -432,6 +564,9 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                 }
             )
 
+        step_schema[
+            probatio.Required(CONF_CHAT_MODEL, default=RECOMMENDED_CHAT_MODEL)
+        ] = _model_selector(CHAT_MODELS)
         step_schema[
             probatio.Required(
                 CONF_RECOMMENDED, default=options.get(CONF_RECOMMENDED, False)
@@ -444,11 +579,6 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
         }
         step_schema.update(
             {
-                data_entry_flow.Optional(
-                    CONF_CHAT_MODEL,
-                    default=RECOMMENDED_CHAT_MODEL,
-                    visible=not_recommended,
-                ): str,
                 data_entry_flow.Optional(
                     CONF_MAX_TOKENS,
                     default=RECOMMENDED_MAX_TOKENS,
@@ -473,10 +603,26 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
         )
 
         if user_input is not None:
+            if self._subentry_type == "conversation":
+                decisions = user_input.get(CONF_CONVERSATION_DECISIONS, {})
+                if decisions.get(CONF_DECISIONS_ENABLED):
+                    try:
+                        conversation_questions(decisions.get(CONF_DECISION_QUESTIONS, []))
+                    except ValueError:
+                        errors["base"] = "invalid_decision_questions"
+                user_input[CONF_CONVERSATION_DECISIONS] = decisions
+
             if user_input.get(CONF_LLM_HASS_API) is None:
                 user_input.pop(CONF_LLM_HASS_API, None)
 
-            if user_input[CONF_RECOMMENDED]:
+            model = user_input.get(CONF_CHAT_MODEL, RECOMMENDED_CHAT_MODEL).strip()
+            user_input[CONF_CHAT_MODEL] = model
+            if not model:
+                errors[CONF_CHAT_MODEL] = "model_required"
+            elif model in UNSUPPORTED_MODELS:
+                errors[CONF_CHAT_MODEL] = "model_not_supported"
+
+            if not errors and user_input[CONF_RECOMMENDED]:
                 if self._is_new:
                     return self.async_create_entry(
                         title=user_input.pop(CONF_NAME),
@@ -487,9 +633,6 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                     self._get_reconfigure_subentry(),
                     data=user_input,
                 )
-
-            if user_input.get(CONF_CHAT_MODEL) in UNSUPPORTED_MODELS:
-                errors[CONF_CHAT_MODEL] = "model_not_supported"
 
             options.update(user_input)
             if CONF_LLM_HASS_API in options and CONF_LLM_HASS_API not in user_input:
@@ -671,21 +814,13 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
         ):
             step_schema[
                 probatio.Optional(CONF_IMAGE_MODEL, default=RECOMMENDED_IMAGE_MODEL)
-            ] = SelectSelector(
-                SelectSelectorConfig(
-                    options=[
-                        "gpt-image-2.5-sunburst",
-                        "gpt-image-2.5-flare",
-                        "gpt-image-2",
-                        "gpt-image-1.5",
-                        "gpt-image-1",
-                        "gpt-image-1-mini",
-                    ],
-                    mode=SelectSelectorMode.DROPDOWN,
-                )
-            )
+            ] = _model_selector(IMAGE_MODELS)
 
         if user_input is not None:
+            if CONF_IMAGE_MODEL in user_input:
+                user_input[CONF_IMAGE_MODEL] = (
+                    user_input[CONF_IMAGE_MODEL].strip() or RECOMMENDED_IMAGE_MODEL
+                )
             if user_input.get(CONF_WEB_SEARCH):
                 if user_input.get(CONF_REASONING_EFFORT) == "minimal":
                     errors[CONF_WEB_SEARCH] = "web_search_minimal_reasoning"
@@ -848,6 +983,7 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
     elevenlabs_default_model: str
     elevenlabs_models: list[str]
     elevenlabs_requires_voice = False
+    supports_transcription_language = False
 
     @abstractmethod
     async def async_step_init(
@@ -971,6 +1107,13 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
                 if not voice_id:
                     errors[CONF_ELEVENLABS_VOICE_ID] = "voice_required"
 
+            if self.supports_transcription_language:
+                if options.get(CONF_STT_LANGUAGE_MODE) == STT_LANGUAGE_PREFERRED:
+                    if not options.get(CONF_STT_PREFERRED_LANGUAGE):
+                        errors[CONF_STT_PREFERRED_LANGUAGE] = "language_required"
+                else:
+                    options.pop(CONF_STT_PREFERRED_LANGUAGE, None)
+
             if not errors:
                 return self._save_options(options)
 
@@ -997,6 +1140,29 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
             )
         ] = str
         step_schema.update(provider_schema)
+        if self.supports_transcription_language:
+            step_schema[
+                probatio.Required(CONF_STT_LANGUAGE_MODE, default=STT_LANGUAGE_PIPELINE)
+            ] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        STT_LANGUAGE_PIPELINE,
+                        STT_LANGUAGE_AUTO,
+                        STT_LANGUAGE_PREFERRED,
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    translation_key=CONF_STT_LANGUAGE_MODE,
+                )
+            )
+            step_schema[
+                data_entry_flow.Optional(
+                    CONF_STT_PREFERRED_LANGUAGE,
+                    visible={
+                        "field": CONF_STT_LANGUAGE_MODE,
+                        "value": STT_LANGUAGE_PREFERRED,
+                    },
+                )
+            ] = LanguageSelector(LanguageSelectorConfig(native_name=True))
         return self.async_show_form(
             step_id=step_id,
             data_schema=self.add_suggested_values_to_schema(
@@ -1019,16 +1185,19 @@ class OpenAISubentrySTTFlowHandler(AudioSubentryFlowHandler):
 
     openai_options = RECOMMENDED_STT_OPTIONS
     openai_name = DEFAULT_STT_NAME
-    openai_default_model = RECOMMENDED_STT_MODEL
+    openai_default_model = DEFAULT_STT_MODEL
     openai_models = [
-        "gpt-transcribe",
-        "gpt-4o-transcribe",
         RECOMMENDED_STT_MODEL,
+        DEFAULT_STT_MODEL,
+        "gpt-4o-transcribe",
+        "gpt-4o-transcribe-diarize",
+        "gpt-4o-mini-transcribe-2025-12-15",
         "whisper-1",
     ]
     elevenlabs_name = "ElevenLabs Transcrição"
-    elevenlabs_default_model = DEFAULT_ELEVENLABS_STT_MODEL
-    elevenlabs_models = [DEFAULT_ELEVENLABS_STT_MODEL, "scribe_v3"]
+    elevenlabs_default_model = "scribe_v3"
+    elevenlabs_models = ["scribe_v3", DEFAULT_ELEVENLABS_STT_MODEL, "scribe_v2_medical"]
+    supports_transcription_language = True
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -1056,7 +1225,12 @@ class OpenAISubentryTTSFlowHandler(AudioSubentryFlowHandler):
     openai_options = RECOMMENDED_TTS_OPTIONS
     openai_name = DEFAULT_TTS_NAME
     openai_default_model = RECOMMENDED_TTS_MODEL
-    openai_models = [RECOMMENDED_TTS_MODEL, "tts-1", "tts-1-hd"]
+    openai_models = [
+        RECOMMENDED_TTS_MODEL,
+        "gpt-4o-mini-tts-2025-12-15",
+        "tts-1",
+        "tts-1-hd",
+    ]
     elevenlabs_name = "ElevenLabs Síntese de voz"
     elevenlabs_default_model = DEFAULT_ELEVENLABS_TTS_MODEL
     elevenlabs_models = [
@@ -1064,6 +1238,7 @@ class OpenAISubentryTTSFlowHandler(AudioSubentryFlowHandler):
         "eleven_multilingual_v2",
         "eleven_v3",
         "eleven_v4",
+        "eleven_flash_v2",
     ]
     elevenlabs_requires_voice = True
 
@@ -1131,12 +1306,8 @@ class OpenAISubentryEvaluationFlowHandler(ConfigSubentryFlow):
         schema: VolDictType = {}
         if self._is_new:
             schema[probatio.Required(CONF_NAME, default=DEFAULT_EVALUATION_NAME)] = str
-        schema[probatio.Required(CONF_CHAT_MODEL)] = SelectSelector(
-            SelectSelectorConfig(
-                options=[RECOMMENDED_DECISION_MODEL],
-                mode=SelectSelectorMode.DROPDOWN,
-                custom_value=True,
-            )
+        schema[probatio.Required(CONF_CHAT_MODEL)] = _model_selector(
+            (RECOMMENDED_DECISION_MODEL,)
         )
         return self.async_show_form(
             step_id="init",

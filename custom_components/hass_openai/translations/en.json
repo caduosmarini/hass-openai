@@ -56,6 +56,7 @@
       },
       "entry_type": "AI task",
       "error": {
+        "model_required": "Select a model or enter its ID.",
         "code_interpreter_minimal_reasoning": "Code interpreter is not supported with minimal reasoning effort",
         "model_not_supported": "This model is not supported, please select a different model",
         "web_search_minimal_reasoning": "Web search is currently not supported with minimal reasoning effort"
@@ -76,6 +77,8 @@
             "top_p": "Top P"
           },
           "data_description": {
+            "chat_model": "Select a model or enter a compatible model ID. Availability depends on your provider and account.",
+            "recommended": "Use the default parameters for the selected model. Turn off to customize parameters and tools.",
             "store_responses": "If enabled, requests and responses are stored by OpenAI and visible in your OpenAI dashboard logs"
           }
         },
@@ -94,7 +97,7 @@
           },
           "data_description": {
             "code_interpreter": "This tool, also known as the python tool to the model, allows it to run code to answer questions",
-            "image_model": "The model to use when generating images",
+            "image_model": "Select a model or enter an ID supported by the image generation tool in the Responses API.",
             "inline_citations": "If disabled, additional prompt is added to ask the model to not include source citations",
             "pro_mode": "Perform more model work to improve reliability on difficult tasks and return a single final answer",
             "reasoning_effort": "How many reasoning tokens the model should generate before creating a response to the prompt",
@@ -123,6 +126,9 @@
             "chat_model": "Model",
             "name": "Name"
           },
+          "data_description": {
+            "chat_model": "OpenAI's Decisions API supports GPT-6 Luna. For a compatible endpoint, enter a model ID supported by that provider."
+          },
           "title": "Configure evaluation"
         }
       }
@@ -133,6 +139,8 @@
       },
       "entry_type": "Conversation agent",
       "error": {
+        "invalid_decision_questions": "Add 1 to 400 questions. Use unique variable names with lowercase letters, digits and underscores, starting with a letter. Enter at least two distinct choices as name: description, or leave choices blank for a yes probability.",
+        "model_required": "Select a model or enter its ID.",
         "code_interpreter_minimal_reasoning": "Code interpreter is not supported with minimal reasoning effort",
         "model_not_supported": "This model is not supported, please select a different model",
         "web_search_minimal_reasoning": "Web search is currently not supported with minimal reasoning effort"
@@ -148,16 +156,42 @@
             "llm_hass_api": "AI tools",
             "max_tokens": "Maximum tokens to return in response",
             "name": "Name",
-            "prompt": "Instructions",
+            "prompt": "General instructions",
             "recommended": "Recommended model settings",
             "store_responses": "Store requests and responses in OpenAI",
             "temperature": "Temperature",
             "top_p": "Top P"
           },
           "data_description": {
+            "chat_model": "Select a model or enter a compatible model ID. Availability depends on your provider and account.",
             "llm_hass_api": "**Device control** only accesses the entities you expose to voice assistants. **Home Assistant** accesses everything and only works for administrators, not voice assistant devices.",
-            "prompt": "Instruct how the LLM should respond. This can be a template.",
+            "prompt": "These instructions apply to every request and can use Jinja. For example, `llm_context.device_id` identifies the device that sent the request, and `area_id(llm_context.device_id)` finds its area when that device is assigned to one. Use the sections below to add instructions without writing a template.",
+            "recommended": "Use the default parameters for the selected model. Turn off to customize parameters and tools.",
             "store_responses": "If enabled, requests and responses are stored by OpenAI and visible in your OpenAI dashboard logs"
+          },
+          "sections": {
+            "conversation_decisions": {
+              "name": "Evaluate before responding",
+              "description": "Evaluates the current message with OpenAI Decisions. Use the result in General instructions as `decisao.variable_name`.",
+              "data": {
+                "enabled": "Evaluate each message",
+                "questions": "Questions"
+              }
+            },
+            "area_instructions": {
+              "name": "Instructions by area",
+              "description": "Adds instructions for requests made from a device in the selected area. For example, reply in one sentence to requests from the bedroom. The area is where the request came from.",
+              "data": {
+                "rules": "Area rules"
+              }
+            },
+            "device_instructions": {
+              "name": "Instructions by device",
+              "description": "Adds instructions for requests made from the selected device. For example, say timer durations in minutes on the kitchen voice satellite. If both area and device rules match, the agent receives both.",
+              "data": {
+                "rules": "Device rules"
+              }
+            }
           }
         },
         "model": {
@@ -196,7 +230,8 @@
       },
       "entry_type": "Speech-to-text",
       "error": {
-        "model_required": "Enter a transcription model ID."
+        "model_required": "Enter a transcription model ID.",
+        "language_required": "Choose the preferred language."
       },
       "initiate_flow": {
         "reconfigure": "Reconfigure speech-to-text service",
@@ -208,7 +243,14 @@
           "data": {
             "chat_model": "Model",
             "custom_audio_model": "Model ID",
-            "name": "Name"
+            "name": "Name",
+            "stt_language_mode": "Transcription language",
+            "stt_preferred_language": "Preferred language"
+          },
+          "data_description": {
+            "chat_model": "Choose Scribe v3 for accuracy or Scribe v2 for general use.",
+            "stt_language_mode": "Use the Assist language, let the provider detect it, or choose an expected language for the audio.",
+            "stt_preferred_language": "This guides speech recognition. The Assist language still determines how commands are interpreted."
           }
         },
         "provider": {
@@ -221,11 +263,15 @@
             "chat_model": "Model",
             "custom_audio_model": "Model ID",
             "name": "Name",
-            "prompt": "Instructions"
+            "prompt": "Instructions",
+            "stt_language_mode": "Transcription language",
+            "stt_preferred_language": "Preferred language"
           },
           "data_description": {
-            "chat_model": "The model to use to transcribe speech.",
-            "prompt": "Use this prompt to improve the quality of the transcripts. Translate to the pipeline language for best results. See the documentation for more details."
+            "chat_model": "Choose GPT-Transcribe for voice commands. OpenAI plans to retire the legacy transcription models on February 26, 2027.",
+            "prompt": "Use this prompt to improve the quality of the transcripts. Translate to the pipeline language for best results. See the documentation for more details.",
+            "stt_language_mode": "Use the Assist language, let the provider detect it, or choose an expected language for the audio.",
+            "stt_preferred_language": "This guides speech recognition. The Assist language still determines how commands are interpreted."
           }
         }
       }
@@ -254,7 +300,8 @@
             "name": "Name"
           },
           "data_description": {
-            "elevenlabs_voice_id": "Copy the ID of a voice available in your ElevenLabs account."
+            "elevenlabs_voice_id": "Copy the ID of a voice available in your ElevenLabs account.",
+            "chat_model": "Choose Flash v2.5 for fast Assist replies. Try Eleven v4 for more expressive speech."
           }
         },
         "provider": {
@@ -272,7 +319,8 @@
           },
           "data_description": {
             "prompt": "Control aspects of speech, including accent, emotional range, intonation, impressions, speed of speech, tone, whispering, and more",
-            "tts_speed": "Speed of the generated speech"
+            "tts_speed": "Speed of the generated speech",
+            "chat_model": "Choose GPT-4o mini TTS to control delivery with instructions. These models are scheduled to shut down on January 6, 2027. Their replacement uses the OpenAI Realtime API."
           }
         }
       }
@@ -285,22 +333,73 @@
     }
   },
   "selector": {
+    "conversation_decision_question": {
+      "fields": {
+        "name": { "name": "Variable name" },
+        "instructions": { "name": "Question" },
+        "choices": { "name": "Choices (name: description, one per line)" }
+      }
+    },
+    "model": {
+      "options": {
+        "gpt-6-luna": "GPT-6 Luna — Low cost for voice commands and routine tasks",
+        "gpt-6.2-sol": "GPT-6.2 Sol — Balanced for general use",
+        "gpt-6.1-terra": "GPT-6.1 Terra — Fast with text and images",
+        "gpt-6.2-astra": "GPT-6.2 Astra — Complex reasoning",
+        "gpt-6.1-sol": "GPT-6.1 Sol — General purpose with Ultrafast support",
+        "gpt-6-astra": "GPT-6 Astra — Complex reasoning with Ultrafast support",
+        "gpt-5.6-sol": "GPT-5.6 Sol — General purpose, previous generation",
+        "gpt-5.4-mini": "GPT-5.4 Mini — Compact, previous generation",
+        "gpt-4o-mini": "GPT-4o Mini — Lightweight, legacy",
+        "gpt-image-2.6-flare": "GPT-Image-2.6 Flare — Fast iterations",
+        "gpt-image-2.6-sunburst": "GPT-Image-2.6 Sunburst — Detailed visual work",
+        "gpt-image-2.5-flare": "GPT-Image-2.5 Flare — Fast generation",
+        "gpt-image-2.5-sunburst": "GPT-Image-2.5 Sunburst — Precise editing",
+        "gpt-image-2": "GPT-Image-2 — Image generation and editing",
+        "gpt-image-1.5": "GPT-Image-1.5 — Image editing, previous generation",
+        "gpt-image-1-mini": "GPT-Image-1 Mini — Lower cost, previous generation"
+      }
+    },
+    "area_instruction_rule": {
+      "fields": {
+        "target": { "name": "Source area" },
+        "instructions": { "name": "Instructions" }
+      }
+    },
+    "device_instruction_rule": {
+      "fields": {
+        "target": { "name": "Source device" },
+        "instructions": { "name": "Instructions" }
+      }
+    },
     "audio_model": {
       "options": {
-        "__other__": "Other",
-        "eleven_flash_v2_5": "Eleven Flash v2.5",
-        "eleven_multilingual_v2": "Eleven Multilingual v2",
-        "eleven_v3": "Eleven v3",
-        "eleven_v4": "Eleven v4",
-        "gpt-4o-mini-transcribe": "GPT-4o mini Transcribe",
-        "gpt-4o-mini-tts": "GPT-4o mini TTS",
-        "gpt-4o-transcribe": "GPT-4o Transcribe",
-        "gpt-transcribe": "GPT-Transcribe",
-        "scribe_v2": "Scribe v2",
-        "scribe_v3": "Scribe v3",
-        "tts-1": "TTS-1",
-        "tts-1-hd": "TTS-1 HD",
-        "whisper-1": "Whisper"
+        "__other__": "Other model ID",
+        "eleven_flash_v2": "Eleven Flash v2 — Fast, English only",
+        "eleven_flash_v2_5": "Eleven Flash v2.5 — Fast, multilingual",
+        "eleven_multilingual_v2": "Eleven Multilingual v2 — Consistent narration",
+        "eleven_v3": "Eleven v3 — Expressive speech",
+        "eleven_v4": "Eleven v4 — Expressive, multilingual speech",
+        "gpt-4o-mini-transcribe": "GPT-4o mini Transcribe — Economical, legacy",
+        "gpt-4o-mini-transcribe-2025-12-15": "GPT-4o mini Transcribe — December 2025 snapshot, legacy",
+        "gpt-4o-mini-tts": "GPT-4o mini TTS — Supports voice instructions, legacy",
+        "gpt-4o-mini-tts-2025-12-15": "GPT-4o mini TTS — December 2025 snapshot, legacy",
+        "gpt-4o-transcribe": "GPT-4o Transcribe — High accuracy, legacy",
+        "gpt-4o-transcribe-diarize": "GPT-4o Transcribe Diarize — Multi-speaker audio, legacy",
+        "gpt-transcribe": "GPT-Transcribe — Recommended for Assist",
+        "scribe_v2": "Scribe v2 — General transcription",
+        "scribe_v2_medical": "Scribe v2 Medical — Clinical vocabulary",
+        "scribe_v3": "Scribe v3 — Higher accuracy",
+        "tts-1": "TTS-1 — Low latency, legacy",
+        "tts-1-hd": "TTS-1 HD — Higher audio quality, legacy",
+        "whisper-1": "Whisper — Legacy"
+      }
+    },
+    "stt_language_mode": {
+      "options": {
+        "pipeline": "Use Assist language",
+        "auto": "Detect automatically",
+        "preferred": "Choose a language"
       }
     },
     "provider": {

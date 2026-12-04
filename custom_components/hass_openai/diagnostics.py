@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 
 from . import OpenAIConfigEntry
 from .const import (
+    CONF_CONVERSATION_DECISIONS,
     CONF_WEB_SEARCH_CITY,
     CONF_WEB_SEARCH_COUNTRY,
     CONF_WEB_SEARCH_REGION,
@@ -16,6 +17,7 @@ from .const import (
 )
 
 TO_OMIT = {
+    CONF_CONVERSATION_DECISIONS,
     CONF_PROMPT,
     CONF_WEB_SEARCH_CITY,
     CONF_WEB_SEARCH_COUNTRY,

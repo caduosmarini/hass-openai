@@ -92,6 +92,7 @@ from .const import (
     CONF_WEB_SEARCH_REGION,
     CONF_WEB_SEARCH_TIMEZONE,
     CONF_WEB_SEARCH_USER_LOCATION,
+    DEFAULT_STT_MODEL,
     DOMAIN,
     LOGGER,
     RECOMMENDED_CHAT_MODEL,
@@ -102,7 +103,6 @@ from .const import (
     RECOMMENDED_REASONING_SUMMARY,
     RECOMMENDED_SERVICE_TIER,
     RECOMMENDED_STORE_RESPONSES,
-    RECOMMENDED_STT_MODEL,
     RECOMMENDED_TEMPERATURE,
     RECOMMENDED_TOP_P,
     RECOMMENDED_VERBOSITY,
@@ -522,7 +522,7 @@ class OpenAIBaseLLMEntity(Entity):
                 CONF_CHAT_MODEL,
                 RECOMMENDED_CHAT_MODEL
                 if subentry.subentry_type != "stt"
-                else RECOMMENDED_STT_MODEL,
+                else DEFAULT_STT_MODEL,
             ),
             entry_type=dr.DeviceEntryType.SERVICE,
         )
@@ -534,11 +534,28 @@ class OpenAIBaseLLMEntity(Entity):
         structure: probatio.Schema | None = None,
         force_image: bool = False,
         max_iterations: int = MAX_TOOL_ITERATIONS,
+        *,
+        origin_instructions: str = "",
+        system_prompt: str | None = None,
     ) -> None:
         """Generate an answer for the chat log."""
         options = self.subentry.data
 
-        messages = _convert_content_to_param(chat_log.content)
+        chat_content = chat_log.content
+        if system_prompt is not None:
+            chat_content = [
+                conversation.SystemContent(content=system_prompt),
+                *chat_content[1:],
+            ]
+        messages = _convert_content_to_param(chat_content)
+        if origin_instructions:
+            # Keep origin instructions out of the chat log reused across turns.
+            messages.insert(
+                1,
+                EasyInputMessageParam(
+                    type="message", role="developer", content=origin_instructions
+                ),
+            )
 
         model_args = ResponseCreateParamsStreaming(
             model=options.get(CONF_CHAT_MODEL, RECOMMENDED_CHAT_MODEL),

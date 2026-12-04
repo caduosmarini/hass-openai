@@ -1,9 +1,9 @@
 """Speech-to-text support for OpenAI and ElevenLabs."""
 
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Mapping
 import io
 import logging
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, Any, override
 import wave
 
 import httpx
@@ -20,11 +20,15 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_ELEVENLABS_API_KEY,
     CONF_PROVIDER,
+    CONF_STT_LANGUAGE_MODE,
+    CONF_STT_PREFERRED_LANGUAGE,
     DEFAULT_ELEVENLABS_STT_MODEL,
+    DEFAULT_STT_MODEL,
     DEFAULT_STT_PROMPT,
     DOMAIN,
     PROVIDER_ELEVENLABS,
-    RECOMMENDED_STT_MODEL,
+    STT_LANGUAGE_AUTO,
+    STT_LANGUAGE_PREFERRED,
 )
 from .elevenlabs import ElevenLabsClient
 from .entity import OpenAIBaseLLMEntity
@@ -44,6 +48,18 @@ _ELEVENLABS_LANGUAGES = (
     "pt-BR pt-PT pa ro ru sr sn sd si sk sl so es sw sv ta tg te th tr uk umb "
     "ur uz vi cy wo xh zu"
 ).split()
+
+
+def _transcription_language(
+    options: Mapping[str, Any], assist_language: str
+) -> str | None:
+    """Return the language hint selected for the transcription provider."""
+    mode = options.get(CONF_STT_LANGUAGE_MODE)
+    if mode == STT_LANGUAGE_AUTO:
+        return None
+    if mode == STT_LANGUAGE_PREFERRED:
+        return options.get(CONF_STT_PREFERRED_LANGUAGE) or assist_language
+    return assist_language
 
 
 async def async_setup_entry(
@@ -183,7 +199,8 @@ class OpenAISTTEntity(AudioStreamSTTEntity, OpenAIBaseLLMEntity):
             "no-NO",  # Norwegian
             "fa-IR",  # Persian
             "pl-PL",  # Polish
-            "pt-PT",  # Portuguese
+            "pt-BR",  # Brazilian Portuguese
+            "pt-PT",  # European Portuguese
             "ro-RO",  # Romanian
             "ru-RU",  # Russian
             "sr-RS",  # Serbian
@@ -213,8 +230,9 @@ class OpenAISTTEntity(AudioStreamSTTEntity, OpenAIBaseLLMEntity):
 
         options = self.subentry.data
         client = self.entry.runtime_data
-        model = options.get(CONF_CHAT_MODEL, RECOMMENDED_STT_MODEL)
-        language = metadata.language.split("-")[0]
+        model = options.get(CONF_CHAT_MODEL, DEFAULT_STT_MODEL)
+        locale = _transcription_language(options, metadata.language)
+        language = locale.partition("-")[0].lower() if locale else None
         supports_language_list = model == "gpt-transcribe"
         diarize = model == "gpt-4o-transcribe-diarize"
         prompt = omit if diarize else options.get(CONF_PROMPT, DEFAULT_STT_PROMPT)
@@ -224,9 +242,11 @@ class OpenAISTTEntity(AudioStreamSTTEntity, OpenAIBaseLLMEntity):
                 model=model,
                 file=(f"a.{metadata.format.value}", audio_data),
                 response_format="json",
-                language=omit if supports_language_list else language,
+                language=language if not supports_language_list and language else omit,
                 languages=(
-                    [language] if supports_language_list and len(language) == 2 else omit
+                    [language]
+                    if supports_language_list and language and len(language) == 2
+                    else omit
                 ),
                 prompt=prompt,
                 chunking_strategy="auto" if diarize else omit,
@@ -256,6 +276,7 @@ class ElevenLabsSTTEntity(AudioStreamSTTEntity):
         key = entry.data.get(CONF_ELEVENLABS_API_KEY)
         self._client = ElevenLabsClient(hass, key) if key else None
         self._model = subentry.data.get(CONF_CHAT_MODEL, DEFAULT_ELEVENLABS_STT_MODEL)
+        self._transcription_options = subentry.data
         self._attr_available = self._client is not None
         self._attr_unique_id = subentry.subentry_id
         self._attr_device_info = DeviceInfo(
@@ -295,7 +316,9 @@ class ElevenLabsSTTEntity(AudioStreamSTTEntity):
                 filename=f"audio.{extension}",
                 content_type=f"audio/{extension}",
                 model_id=self._model,
-                language_code=metadata.language,
+                language_code=_transcription_language(
+                    self._transcription_options, metadata.language
+                ),
             )
         except httpx.HTTPStatusError as exc:
             _LOGGER.warning(

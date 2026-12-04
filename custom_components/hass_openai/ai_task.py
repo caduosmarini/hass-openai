@@ -6,8 +6,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
-import openai
-from openai.types.decision_create_params import Question
 from openai.types.decision_input_message_param import DecisionInputMessageParam
 from openai.types.decision_input_part_union_param import DecisionInputPartUnionParam
 from openai.types.responses.response_output_item import ImageGenerationCall
@@ -27,6 +25,7 @@ from .const import (
     RECOMMENDED_IMAGE_MODEL,
     UNSUPPORTED_IMAGE_MODELS,
 )
+from .decisions import async_evaluate_questions
 from .entity import OpenAIBaseLLMEntity
 
 if TYPE_CHECKING:
@@ -188,41 +187,6 @@ class OpenAIEvaluationEntity(ai_task.AITaskEntity, OpenAIBaseLLMEntity):
         self, task: ai_task.EvaluationTask
     ) -> ai_task.EvaluationTaskResult:
         """Evaluate questions using the Decisions API."""
-        questions: list[Question] = []
-        for question_id, question in task.questions.items():
-            if question["type"] == "noul":
-                questions.append(
-                    {
-                        "type": "predicate",
-                        "name": question_id,
-                        "instructions": question["instructions"],
-                    }
-                )
-            elif question["type"] == "choice":
-                questions.append(
-                    {
-                        "type": "choice",
-                        "name": question_id,
-                        "instructions": question["instructions"],
-                        "choices": [
-                            {"value": option, "description": description}
-                            for option, description in question["criteria"].items()
-                        ],
-                    }
-                )
-            else:
-                questions.append(
-                    {
-                        "type": "score",
-                        "name": question_id,
-                        "instructions": question["instructions"],
-                        "levels": [
-                            {"label": str(index), "description": description}
-                            for index, description in enumerate(question["criteria"])
-                        ],
-                    }
-                )
-
         state = task.state
         state_text = state if isinstance(state, str) else json_dumps(state)
         decision_input: str | list[DecisionInputMessageParam] = state_text
@@ -260,54 +224,10 @@ class OpenAIEvaluationEntity(ai_task.AITaskEntity, OpenAIBaseLLMEntity):
                 )
             decision_input = [{"role": "user", "content": content}]
 
-        try:
-            response = await self.entry.runtime_data.decisions.create(
-                model=self.subentry.data.get(
-                    CONF_CHAT_MODEL, RECOMMENDED_DECISION_MODEL
-                ),
-                input=decision_input,
-                questions=questions,
-            )
-        except openai.OpenAIError as err:
-            raise HomeAssistantError(f"Error evaluating OpenAI task: {err}") from err
-
-        answers: dict[str, ai_task.EvaluationAnswer] = {}
-        for answer in response.answers:
-            if answer.name is None:
-                raise HomeAssistantError("OpenAI returned an unnamed answer")
-            question_id = answer.name
-            if question_id not in task.questions or question_id in answers:
-                raise HomeAssistantError("OpenAI returned an unexpected question name")
-            if answer.type == "refusal":
-                raise HomeAssistantError(
-                    f"OpenAI refused evaluation question {question_id}"
-                )
-            if answer.type == "predicate":
-                answers[question_id] = ai_task.NoulAnswer(noul=answer.probability)
-            elif answer.type == "choice":
-                if not isinstance(answer.choice, str) or any(
-                    not isinstance(option.value, str) for option in answer.probabilities
-                ):
-                    raise HomeAssistantError("OpenAI returned an invalid choice")
-                probabilities = {
-                    str(option.value): option.probability
-                    for option in answer.probabilities
-                }
-                if len(probabilities) != len(answer.probabilities):
-                    raise HomeAssistantError(
-                        "OpenAI returned duplicate choice probabilities"
-                    )
-                answers[question_id] = ai_task.ChoiceAnswer(
-                    choice=answer.choice, probabilities=probabilities
-                )
-            elif answer.type == "score":
-                levels = sorted(answer.probabilities, key=lambda level: level.value)
-                if [level.value for level in levels] != list(range(len(levels))):
-                    raise HomeAssistantError("OpenAI returned invalid score levels")
-                answers[question_id] = ai_task.ScoreAnswer(
-                    score=answer.score,
-                    probabilities=[level.probability for level in levels],
-                )
-            else:
-                raise HomeAssistantError("OpenAI returned an unsupported answer type")
+        answers = await async_evaluate_questions(
+            self.entry.runtime_data,
+            self.subentry.data.get(CONF_CHAT_MODEL, RECOMMENDED_DECISION_MODEL),
+            decision_input,
+            task.questions,
+        )
         return ai_task.EvaluationTaskResult(answers=answers)

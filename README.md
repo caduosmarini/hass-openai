@@ -24,11 +24,58 @@ O domínio `hass_openai` permite instalar a integração ao lado da oficial. As 
 - **URL base da API**. Deixe em branco para usar `https://api.openai.com/v1`. Para um serviço compatível, informe a URL base completa (por exemplo, `https://api.exemplo.com/v1`) e a chave desse serviço. Para editar a URL de uma conta já criada, abra **Reconfigurar** na entrada da integração.
 - **Ultrafast**. Na configuração do agente de conversa ou da tarefa de IA, desative as configurações recomendadas, selecione o modelo e escolha **Ultrafast** no nível de serviço. Na OpenAI, a opção aparece para os modelos compatíveis. Em um serviço alternativo, a disponibilidade depende do provedor e do modelo. [Modo Ultrafast da OpenAI](https://developers.openai.com/api/docs/guides/ultrafast-mode)
 
+## Modelos para conversa e tarefas de IA
+
+Ao adicionar ou reconfigurar um **Agente de conversa** ou uma **Tarefa de IA**, use o campo **Modelo** na primeira tela. As opções incluem GPT-6 Luna para comandos de voz e tarefas de rotina, GPT-6.2 Sol para uso geral e GPT-6.2 Astra para raciocínio complexo. Para usar um modelo fora da lista, digite o ID aceito pelo seu provedor nesse campo. [Catálogo da OpenAI](https://developers.openai.com/api/docs/models)
+
+Com **Configurações recomendadas do modelo** habilitado, a integração usa os parâmetros padrão com o modelo que você selecionou. Desative essa opção para personalizar parâmetros, ferramentas e, nas tarefas de IA compatíveis, escolher o modelo de geração de imagens. A avaliação de tarefas usa a API Decisions, que aceita GPT-6 Luna na OpenAI. [Referência da API Decisions](https://developers.openai.com/api/reference/resources/decisions/methods/create)
+
+## Instruções por cômodo e dispositivo
+
+Ao adicionar ou reconfigurar um **Agente de conversa**, preencha **Instruções gerais** e abra **Instruções por cômodo** ou **Instruções por dispositivo** para adicionar regras. Escolha uma área ou um dispositivo cadastrado e escreva as instruções em texto. Você pode adicionar várias regras em cada seção.
+
+As regras acompanham a origem do pedido. Se você falar com o satélite da cozinha para ligar a luz do quarto, valem as regras da cozinha e daquele satélite. Quando ambas se aplicam, o agente recebe as instruções do cômodo seguidas pelas do dispositivo. Pedidos sem dispositivo de origem usam as instruções gerais.
+
+O campo **Instruções gerais** também aceita Jinja. Para escrever uma condição manual, `llm_context.device_id` fornece o ID do dispositivo de origem e `area_id()` consulta a área dele. Neste exemplo, `quarto` é o ID da área no Home Assistant.
+
+```jinja
+{% set origem = llm_context.device_id %}
+{% if origem and area_id(origem) == 'quarto' %}
+Responda em uma frase curta.
+{% endif %}
+```
+
+## Avaliar antes de responder
+
+Ao adicionar ou reconfigurar um **Agente de conversa**, abra **Avaliar antes de responder**, ative **Avaliar cada mensagem** e adicione as perguntas. A integração envia o texto do pedido atual e as perguntas em uma única chamada à API Decisions.
+
+Para classificar a intenção, use o nome de variável `intencao`, a pergunta “Qual é a intenção do pedido?” e estas opções:
+
+```text
+controle_de_dispositivo: o pedido é para mudar o estado de um dispositivo
+pergunta: o pedido é para obter uma informação
+outra: o pedido tem outra finalidade
+```
+
+Em **Instruções gerais**, use o resultado no Jinja:
+
+```jinja
+{% if decisao.intencao == 'controle_de_dispositivo' %}
+Interprete “aqui” como a área do dispositivo que recebeu o pedido.
+{% elif decisao.intencao == 'pergunta' %}
+Responda em até duas frases.
+{% else %}
+Responda normalmente.
+{% endif %}
+```
+
+Para uma pergunta de sim ou não, deixe **Opções** em branco. O valor será a probabilidade estimada de “sim”, de 0 a 1. Por exemplo, para a variável `pediu_detalhes`, use `{% if (decisao.get('pediu_detalhes') | float(0)) >= 0.8 %}`. Se a avaliação falhar ou exceder três segundos, a conversa segue com as respostas da avaliação sem valor. Se o template não puder ser renderizado, o agente usa as instruções padrão do Home Assistant.
+
 ## Áudio com ElevenLabs
 
 1. Na entrada **OpenAI Personalizado**, abra **Reconfigurar** e informe a **Chave de API da ElevenLabs**. A chave também pode ser informada ao instalar a integração. Se a URL da OpenAI continuar a mesma, o campo da chave principal pode ficar vazio para manter o valor salvo.
-2. Adicione ou reconfigure um serviço de **Conversão de fala em texto** e selecione **ElevenLabs**. Escolha um modelo, como `scribe_v2` ou `scribe_v3`. [API de transcrição](https://elevenlabs.io/docs/api-reference/speech-to-text/convert)
-3. Para **Conversão de texto em fala**, selecione **ElevenLabs**, escolha um modelo de síntese e informe o ID de uma voz da sua conta. O modelo sugerido é `eleven_flash_v2_5`. [API de síntese de voz](https://elevenlabs.io/docs/api-reference/text-to-speech/convert)
+2. Adicione ou reconfigure um serviço de **Conversão de fala em texto** e selecione **ElevenLabs**. O modelo sugerido é `scribe_v3`. [API de transcrição](https://elevenlabs.io/docs/api-reference/speech-to-text/convert)
+3. Para **Conversão de texto em fala**, selecione **ElevenLabs**, escolha um modelo de síntese e informe o ID de uma voz da sua conta. Escolha `eleven_flash_v2_5` para respostas rápidas ou `eleven_v4` para uma fala mais expressiva. [Modelos da ElevenLabs](https://elevenlabs.io/docs/overview/models)
 4. Em **Configurações → Assistentes de voz**, selecione os serviços de transcrição e síntese que deseja usar no Assist. Você pode usar os provedores de forma independente.
 
 Use uma chave da ElevenLabs com permissão para as funções escolhidas. A API verifica a chave quando o serviço de áudio é usado.
@@ -37,7 +84,9 @@ Use uma chave da ElevenLabs com permissão para as funções escolhidas. A API v
 
 Ao adicionar ou reconfigurar um serviço de transcrição ou síntese de voz, escolha o provedor e selecione um dos modelos da lista. Para usar outro modelo compatível com a API do provedor, escolha **Outro** e informe o ID exato.
 
-A OpenAI anunciou o encerramento de GPT-4o mini TTS, TTS-1 e TTS-1 HD em 6 de janeiro de 2027. [Referência da API de síntese](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create)
+Para transcrever com a OpenAI, o modelo sugerido é `gpt-transcribe`. Na OpenAI e na ElevenLabs, o campo **Idioma da transcrição** permite seguir o idioma do Assist, detectar o idioma automaticamente ou escolher um idioma preferido, como português do Brasil. O idioma do Assist continua definindo como os comandos são interpretados. [Guia de transcrição da OpenAI](https://developers.openai.com/api/docs/guides/transcription)
+
+A OpenAI anunciou o encerramento de GPT-4o mini TTS, TTS-1 e TTS-1 HD em 6 de janeiro de 2027. O substituto, `gpt-realtime-2.1-mini`, usa a API Realtime e requer suporte a esse fluxo de áudio na integração. [Guia de síntese da OpenAI](https://developers.openai.com/api/docs/guides/text-to-speech)
 
 ## Código de origem
 

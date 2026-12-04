@@ -60,12 +60,18 @@ class ElevenLabsClient:
         output_format: str = "mp3_44100_128",
     ) -> bytes:
         """Generate speech for the requested model and voice."""
-        data = {"text": text, "model_id": model_id}
+        data: dict[str, str | list[dict[str, str]]] = {"model_id": model_id}
+        if model_id == "eleven_v4":
+            path = "text-to-dialogue"
+            data["inputs"] = [{"text": text, "voice_id": voice_id}]
+        else:
+            path = f"text-to-speech/{quote(voice_id, safe='')}"
+            data["text"] = text
         if language_code and model_id != "eleven_multilingual_v2":
             data["language_code"] = language_code.split("-")[0].lower()
 
         response = await self._client.post(
-            f"{_API_ROOT}/text-to-speech/{quote(voice_id, safe='')}",
+            f"{_API_ROOT}/{path}",
             headers=self._headers,
             params={"output_format": output_format},
             json=data,
