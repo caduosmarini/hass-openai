@@ -86,7 +86,19 @@ Ao adicionar ou reconfigurar um serviço de transcrição ou síntese de voz, es
 
 Para transcrever com a OpenAI, o modelo sugerido é `gpt-transcribe`. Na OpenAI e na ElevenLabs, o campo **Idioma da transcrição** permite seguir o idioma do Assist, detectar o idioma automaticamente ou escolher um idioma preferido, como português do Brasil. O idioma do Assist continua definindo como os comandos são interpretados. [Guia de transcrição da OpenAI](https://developers.openai.com/api/docs/guides/transcription)
 
-A OpenAI anunciou o encerramento de GPT-4o mini TTS, TTS-1 e TTS-1 HD em 6 de janeiro de 2027. O substituto, `gpt-realtime-2.1-mini`, usa a API Realtime e requer suporte a esse fluxo de áudio na integração. [Guia de síntese da OpenAI](https://developers.openai.com/api/docs/guides/text-to-speech)
+Para falar em dois idiomas no mesmo assistente, use `gpt-transcribe` (OpenAI) ou `scribe_v3` (ElevenLabs). Em **Idioma da transcrição**, selecione **Escolher idioma** e defina, por exemplo, **Português (Brasil)** como idioma preferido e **Inglês** como idioma secundário.
+
+### Ler em voz alta com a OpenAI
+
+Em **Conversão de texto em fala**, escolha **OpenAI → GPT-Realtime 2.1 Mini**. A integração usa o Realtime para ler o texto que o Assist já gerou. A sessão recebe o texto e devolve áudio, sem microfone ou ferramentas. Em instalações com URL de API personalizada, o provedor precisa oferecer o endpoint WebSocket compatível com Realtime.
+
+Use **Instruções de leitura** para orientar pronúncia, pausas e sotaque. Por exemplo:
+
+```text
+Leia em português do Brasil. Use o formato de 24 horas. Leia 07:05 como “sete e cinco”, 18:00 como “dezoito horas” e 18:30 como “dezoito e trinta”. Em endereços IP, leia cada número separado pela palavra “ponto”.
+```
+
+Selecione a voz no assistente de voz. Os modelos Realtime aceitam velocidade de 0,25 a 1,5 e seguem as instruções como orientações de pronúncia. A OpenAI anunciou o encerramento de GPT-4o mini TTS, TTS-1 e TTS-1 HD em 6 de janeiro de 2027. [Guia de síntese da OpenAI](https://developers.openai.com/api/docs/guides/text-to-speech)
 
 ## Código de origem
 

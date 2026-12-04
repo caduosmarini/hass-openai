@@ -21,7 +21,7 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/caduosmarini/hass-openai/issues",
   "requirements": [
-    "openai==3.26.0"
+    "openai[realtime]==3.26.0"
   ],
-  "version": "0.5.0"
+  "version": "0.6.0"
 }

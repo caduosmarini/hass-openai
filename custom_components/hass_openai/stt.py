@@ -22,11 +22,14 @@ from .const import (
     CONF_PROVIDER,
     CONF_STT_LANGUAGE_MODE,
     CONF_STT_PREFERRED_LANGUAGE,
+    CONF_STT_SECONDARY_LANGUAGE,
     DEFAULT_ELEVENLABS_STT_MODEL,
     DEFAULT_STT_MODEL,
     DEFAULT_STT_PROMPT,
     DOMAIN,
+    GPT_TRANSCRIBE_MODEL,
     PROVIDER_ELEVENLABS,
+    SCRIBE_V3_MODEL,
     STT_LANGUAGE_AUTO,
     STT_LANGUAGE_PREFERRED,
 )
@@ -50,16 +53,23 @@ _ELEVENLABS_LANGUAGES = (
 ).split()
 
 
-def _transcription_language(
+def _transcription_languages(
     options: Mapping[str, Any], assist_language: str
-) -> str | None:
-    """Return the language hint selected for the transcription provider."""
+) -> list[str]:
+    """Return unique language hints in primary-first order."""
     mode = options.get(CONF_STT_LANGUAGE_MODE)
     if mode == STT_LANGUAGE_AUTO:
-        return None
+        return []
+
+    locales = [assist_language]
     if mode == STT_LANGUAGE_PREFERRED:
-        return options.get(CONF_STT_PREFERRED_LANGUAGE) or assist_language
-    return assist_language
+        locales = [
+            options.get(CONF_STT_PREFERRED_LANGUAGE) or assist_language,
+            options.get(CONF_STT_SECONDARY_LANGUAGE),
+        ]
+    return list(
+        dict.fromkeys(locale.partition("-")[0].lower() for locale in locales if locale)
+    )
 
 
 async def async_setup_entry(
@@ -231,9 +241,13 @@ class OpenAISTTEntity(AudioStreamSTTEntity, OpenAIBaseLLMEntity):
         options = self.subentry.data
         client = self.entry.runtime_data
         model = options.get(CONF_CHAT_MODEL, DEFAULT_STT_MODEL)
-        locale = _transcription_language(options, metadata.language)
-        language = locale.partition("-")[0].lower() if locale else None
-        supports_language_list = model == "gpt-transcribe"
+        languages = _transcription_languages(options, metadata.language)
+        language = languages[0] if languages else None
+        language_candidates = (
+            [code for code in languages if len(code) == 2]
+            if model == GPT_TRANSCRIBE_MODEL
+            else []
+        )
         diarize = model == "gpt-4o-transcribe-diarize"
         prompt = omit if diarize else options.get(CONF_PROMPT, DEFAULT_STT_PROMPT)
 
@@ -242,12 +256,10 @@ class OpenAISTTEntity(AudioStreamSTTEntity, OpenAIBaseLLMEntity):
                 model=model,
                 file=(f"a.{metadata.format.value}", audio_data),
                 response_format="json",
-                language=language if not supports_language_list and language else omit,
-                languages=(
-                    [language]
-                    if supports_language_list and language and len(language) == 2
-                    else omit
-                ),
+                language=language
+                if model != GPT_TRANSCRIBE_MODEL and language
+                else omit,
+                languages=language_candidates or omit,
                 prompt=prompt,
                 chunking_strategy="auto" if diarize else omit,
             )
@@ -310,14 +322,20 @@ class ElevenLabsSTTEntity(AudioStreamSTTEntity):
             audio = _add_wav_header(audio, metadata)
 
         extension = metadata.format.value
+        languages = _transcription_languages(
+            self._transcription_options, metadata.language
+        )
         try:
             text = await self._client.transcribe(
                 audio,
                 filename=f"audio.{extension}",
                 content_type=f"audio/{extension}",
                 model_id=self._model,
-                language_code=_transcription_language(
-                    self._transcription_options, metadata.language
+                language_code=languages[0] if languages else None,
+                secondary_language_code=(
+                    languages[1]
+                    if self._model == SCRIBE_V3_MODEL and len(languages) > 1
+                    else None
                 ),
             )
         except httpx.HTTPStatusError as exc:

@@ -25,15 +25,18 @@ class ElevenLabsClient:
         content_type: str,
         model_id: str,
         language_code: str | None = None,
+        secondary_language_code: str | None = None,
     ) -> str:
         """Send one audio file to Scribe and return the transcript text."""
-        data = {
+        data: dict[str, str | list[str]] = {
             "model_id": model_id,
             "tag_audio_events": "false",
             "timestamps_granularity": "none",
         }
         if language_code:
             data["language_code"] = language_code.split("-")[0].lower()
+        if secondary_language_code:
+            data["secondary_language_codes"] = [secondary_language_code]
 
         response = await self._client.post(
             f"{_API_ROOT}/speech-to-text",

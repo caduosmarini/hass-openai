@@ -81,6 +81,7 @@ from .const import (
     CONF_SERVICE_TIER,
     CONF_STT_LANGUAGE_MODE,
     CONF_STT_PREFERRED_LANGUAGE,
+    CONF_STT_SECONDARY_LANGUAGE,
     CONF_STORE_RESPONSES,
     CONF_TEMPERATURE,
     CONF_TOP_P,
@@ -104,10 +105,14 @@ from .const import (
     DEFAULT_STT_MODEL,
     DEFAULT_STT_NAME,
     DEFAULT_STT_PROMPT,
+    DEFAULT_TTS_MODEL,
     DEFAULT_TTS_NAME,
     DOMAIN,
+    GPT_TRANSCRIBE_MODEL,
     PROVIDER_ELEVENLABS,
     PROVIDER_OPENAI,
+    REALTIME_TTS_MAX_SPEED,
+    REALTIME_TTS_MODELS,
     RECOMMENDED_AI_TASK_OPTIONS,
     RECOMMENDED_CHAT_MODEL,
     RECOMMENDED_CODE_INTERPRETER,
@@ -125,7 +130,6 @@ from .const import (
     RECOMMENDED_STT_OPTIONS,
     RECOMMENDED_TEMPERATURE,
     RECOMMENDED_TOP_P,
-    RECOMMENDED_TTS_MODEL,
     RECOMMENDED_TTS_OPTIONS,
     RECOMMENDED_TTS_SPEED,
     RECOMMENDED_VERBOSITY,
@@ -133,6 +137,7 @@ from .const import (
     RECOMMENDED_WEB_SEARCH_CONTEXT_SIZE,
     RECOMMENDED_WEB_SEARCH_INLINE_CITATIONS,
     RECOMMENDED_WEB_SEARCH_USER_LOCATION,
+    SCRIBE_V3_MODEL,
     STT_LANGUAGE_AUTO,
     STT_LANGUAGE_PIPELINE,
     STT_LANGUAGE_PREFERRED,
@@ -1077,6 +1082,7 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
     ) -> SubentryFlowResult:
         """Select a model preset or enter a model ID."""
         elevenlabs = step_id == "elevenlabs"
+        multilingual_model = SCRIBE_V3_MODEL if elevenlabs else GPT_TRANSCRIBE_MODEL
         models = self.elevenlabs_models if elevenlabs else self.openai_models
         default_model = (
             self.elevenlabs_default_model if elevenlabs else self.openai_default_model
@@ -1108,11 +1114,35 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
                     errors[CONF_ELEVENLABS_VOICE_ID] = "voice_required"
 
             if self.supports_transcription_language:
+                secondary_language = user_input.get(CONF_STT_SECONDARY_LANGUAGE)
                 if options.get(CONF_STT_LANGUAGE_MODE) == STT_LANGUAGE_PREFERRED:
-                    if not options.get(CONF_STT_PREFERRED_LANGUAGE):
+                    primary_language = options.get(CONF_STT_PREFERRED_LANGUAGE)
+                    if not primary_language:
                         errors[CONF_STT_PREFERRED_LANGUAGE] = "language_required"
+                    elif (
+                        options[CONF_CHAT_MODEL] == multilingual_model
+                        and secondary_language
+                        and primary_language.partition("-")[0].lower()
+                        == secondary_language.partition("-")[0].lower()
+                    ):
+                        errors[CONF_STT_SECONDARY_LANGUAGE] = "language_duplicate"
                 else:
                     options.pop(CONF_STT_PREFERRED_LANGUAGE, None)
+
+                if (
+                    options.get(CONF_STT_LANGUAGE_MODE) != STT_LANGUAGE_PREFERRED
+                    or options[CONF_CHAT_MODEL] != multilingual_model
+                    or not secondary_language
+                ):
+                    options.pop(CONF_STT_SECONDARY_LANGUAGE, None)
+
+            if (
+                not elevenlabs
+                and options[CONF_CHAT_MODEL] in REALTIME_TTS_MODELS
+                and options.get(CONF_TTS_SPEED, RECOMMENDED_TTS_SPEED)
+                > REALTIME_TTS_MAX_SPEED
+            ):
+                errors[CONF_TTS_SPEED] = "realtime_speed_out_of_range"
 
             if not errors:
                 return self._save_options(options)
@@ -1154,13 +1184,23 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
                     translation_key=CONF_STT_LANGUAGE_MODE,
                 )
             )
+            preferred_language_selected: FieldCondition = {
+                "field": CONF_STT_LANGUAGE_MODE,
+                "value": STT_LANGUAGE_PREFERRED,
+            }
             step_schema[
                 data_entry_flow.Optional(
                     CONF_STT_PREFERRED_LANGUAGE,
-                    visible={
-                        "field": CONF_STT_LANGUAGE_MODE,
-                        "value": STT_LANGUAGE_PREFERRED,
-                    },
+                    visible=preferred_language_selected,
+                )
+            ] = LanguageSelector(LanguageSelectorConfig(native_name=True))
+            step_schema[
+                data_entry_flow.Optional(
+                    CONF_STT_SECONDARY_LANGUAGE,
+                    visible=[
+                        preferred_language_selected,
+                        {"field": CONF_CHAT_MODEL, "value": multilingual_model},
+                    ],
                 )
             ] = LanguageSelector(LanguageSelectorConfig(native_name=True))
         return self.async_show_form(
@@ -1195,8 +1235,8 @@ class OpenAISubentrySTTFlowHandler(AudioSubentryFlowHandler):
         "whisper-1",
     ]
     elevenlabs_name = "ElevenLabs Transcrição"
-    elevenlabs_default_model = "scribe_v3"
-    elevenlabs_models = ["scribe_v3", DEFAULT_ELEVENLABS_STT_MODEL, "scribe_v2_medical"]
+    elevenlabs_default_model = SCRIBE_V3_MODEL
+    elevenlabs_models = [SCRIBE_V3_MODEL, DEFAULT_ELEVENLABS_STT_MODEL, "scribe_v2_medical"]
     supports_transcription_language = True
 
     async def async_step_init(
@@ -1224,9 +1264,10 @@ class OpenAISubentryTTSFlowHandler(AudioSubentryFlowHandler):
 
     openai_options = RECOMMENDED_TTS_OPTIONS
     openai_name = DEFAULT_TTS_NAME
-    openai_default_model = RECOMMENDED_TTS_MODEL
+    openai_default_model = DEFAULT_TTS_MODEL
     openai_models = [
-        RECOMMENDED_TTS_MODEL,
+        *REALTIME_TTS_MODELS,
+        DEFAULT_TTS_MODEL,
         "gpt-4o-mini-tts-2025-12-15",
         "tts-1",
         "tts-1-hd",

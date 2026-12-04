@@ -231,7 +231,8 @@
       "entry_type": "Speech-to-text",
       "error": {
         "model_required": "Enter a transcription model ID.",
-        "language_required": "Choose the preferred language."
+        "language_required": "Choose the preferred language.",
+        "language_duplicate": "Choose a different language from the preferred language."
       },
       "initiate_flow": {
         "reconfigure": "Reconfigure speech-to-text service",
@@ -245,12 +246,14 @@
             "custom_audio_model": "Model ID",
             "name": "Name",
             "stt_language_mode": "Transcription language",
-            "stt_preferred_language": "Preferred language"
+            "stt_preferred_language": "Preferred language",
+            "stt_secondary_language": "Secondary language"
           },
           "data_description": {
             "chat_model": "Choose Scribe v3 for accuracy or Scribe v2 for general use.",
             "stt_language_mode": "Use the Assist language, let the provider detect it, or choose an expected language for the audio.",
-            "stt_preferred_language": "This guides speech recognition. The Assist language still determines how commands are interpreted."
+            "stt_preferred_language": "This guides speech recognition. The Assist language still determines how commands are interpreted.",
+            "stt_secondary_language": "Optional. Choose a second language you may speak to this assistant."
           }
         },
         "provider": {
@@ -265,13 +268,15 @@
             "name": "Name",
             "prompt": "Instructions",
             "stt_language_mode": "Transcription language",
-            "stt_preferred_language": "Preferred language"
+            "stt_preferred_language": "Preferred language",
+            "stt_secondary_language": "Secondary language"
           },
           "data_description": {
             "chat_model": "Choose GPT-Transcribe for voice commands. OpenAI plans to retire the legacy transcription models on February 26, 2027.",
             "prompt": "Use this prompt to improve the quality of the transcripts. Translate to the pipeline language for best results. See the documentation for more details.",
             "stt_language_mode": "Use the Assist language, let the provider detect it, or choose an expected language for the audio.",
-            "stt_preferred_language": "This guides speech recognition. The Assist language still determines how commands are interpreted."
+            "stt_preferred_language": "This guides speech recognition. The Assist language still determines how commands are interpreted.",
+            "stt_secondary_language": "Optional. Choose a second language you may speak to this assistant."
           }
         }
       }
@@ -284,6 +289,7 @@
       "entry_type": "Text-to-speech",
       "error": {
         "model_required": "Enter a speech synthesis model ID.",
+        "realtime_speed_out_of_range": "Choose a speed between 0.25 and 1.5 for Realtime.",
         "voice_required": "Enter an ElevenLabs Voice ID."
       },
       "initiate_flow": {
@@ -314,13 +320,13 @@
             "chat_model": "Model",
             "custom_audio_model": "Model ID",
             "name": "Name",
-            "prompt": "Instructions",
+            "prompt": "Reading instructions",
             "tts_speed": "Speed"
           },
           "data_description": {
-            "prompt": "Control aspects of speech, including accent, emotional range, intonation, impressions, speed of speech, tone, whispering, and more",
-            "tts_speed": "Speed of the generated speech",
-            "chat_model": "Choose GPT-4o mini TTS to control delivery with instructions. These models are scheduled to shut down on January 6, 2027. Their replacement uses the OpenAI Realtime API."
+            "prompt": "For GPT-Realtime and GPT-4o mini TTS, describe how to pronounce times, numbers, names, or abbreviations. For example, read 07:05 as ‘seven oh five’.",
+            "tts_speed": "Playback speed. Realtime supports 0.25 to 1.5 times normal speed.",
+            "chat_model": "Choose GPT-Realtime 2.1 Mini to read Assist’s text aloud. The older OpenAI synthesis models are scheduled to shut down on January 6, 2027."
           }
         }
       }
@@ -386,6 +392,8 @@
         "gpt-4o-mini-tts-2025-12-15": "GPT-4o mini TTS — December 2025 snapshot, legacy",
         "gpt-4o-transcribe": "GPT-4o Transcribe — High accuracy, legacy",
         "gpt-4o-transcribe-diarize": "GPT-4o Transcribe Diarize — Multi-speaker audio, legacy",
+        "gpt-realtime-2.1": "GPT-Realtime 2.1 — Reads text aloud with instructions",
+        "gpt-realtime-2.1-mini": "GPT-Realtime 2.1 Mini — Recommended for reading aloud",
         "gpt-transcribe": "GPT-Transcribe — Recommended for Assist",
         "scribe_v2": "Scribe v2 — General transcription",
         "scribe_v2_medical": "Scribe v2 Medical — Clinical vocabulary",

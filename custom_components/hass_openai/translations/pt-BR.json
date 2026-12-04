@@ -182,7 +182,8 @@
             "entry_type": "Conversão de fala em texto",
             "error": {
                 "model_required": "Informe o ID do modelo de transcrição.",
-                "language_required": "Escolha o idioma preferido."
+                "language_required": "Escolha o idioma preferido.",
+                "language_duplicate": "Escolha um idioma diferente do idioma preferido."
             },
             "initiate_flow": {
                 "reconfigure": "Reconfigurar serviço de conversão de fala em texto",
@@ -196,12 +197,14 @@
                         "custom_audio_model": "ID do modelo",
                         "name": "Nome",
                         "stt_language_mode": "Idioma da transcrição",
-                        "stt_preferred_language": "Idioma preferido"
+                        "stt_preferred_language": "Idioma preferido",
+                        "stt_secondary_language": "Idioma secundário"
                     },
                     "data_description": {
                         "chat_model": "Escolha Scribe v3 para maior precisão ou Scribe v2 para uso geral.",
                         "stt_language_mode": "Use o idioma do Assist, deixe o provedor detectar ou escolha o idioma esperado no áudio.",
-                        "stt_preferred_language": "Orienta o reconhecimento da fala. O idioma do Assist continua definindo como o comando é interpretado."
+                        "stt_preferred_language": "Orienta o reconhecimento da fala. O idioma do Assist continua definindo como o comando é interpretado.",
+                        "stt_secondary_language": "Opcional. Escolha outro idioma que você também fala com este assistente."
                     }
                 },
                 "init": {
@@ -211,12 +214,14 @@
                         "name": "Nome",
                         "prompt": "Instruções",
                         "stt_language_mode": "Idioma da transcrição",
-                        "stt_preferred_language": "Idioma preferido"
+                        "stt_preferred_language": "Idioma preferido",
+                        "stt_secondary_language": "Idioma secundário"
                     },
                     "data_description": {
                         "chat_model": "Escolha GPT-Transcribe para comandos de voz. A OpenAI prevê encerrar os modelos legados de transcrição em 26 de fevereiro de 2027.",
                         "stt_language_mode": "Use o idioma do Assist, deixe o provedor detectar ou escolha o idioma esperado no áudio.",
-                        "stt_preferred_language": "Orienta o reconhecimento da fala. O idioma do Assist continua definindo como o comando é interpretado."
+                        "stt_preferred_language": "Orienta o reconhecimento da fala. O idioma do Assist continua definindo como o comando é interpretado.",
+                        "stt_secondary_language": "Opcional. Escolha outro idioma que você também fala com este assistente."
                     }
                 },
                 "provider": {
@@ -234,6 +239,7 @@
             "entry_type": "Conversão de texto em fala",
             "error": {
                 "model_required": "Informe o ID do modelo de síntese de voz.",
+                "realtime_speed_out_of_range": "Para Realtime, escolha uma velocidade entre 0,25 e 1,5.",
                 "voice_required": "Informe o ID da voz da ElevenLabs."
             },
             "initiate_flow": {
@@ -259,11 +265,13 @@
                         "chat_model": "Modelo",
                         "custom_audio_model": "ID do modelo",
                         "name": "Nome",
-                        "prompt": "Instruções",
+                        "prompt": "Instruções de leitura",
                         "tts_speed": "Velocidade"
                     },
                     "data_description": {
-                        "chat_model": "Escolha GPT-4o mini TTS para orientar a locução por instruções. Estes modelos têm encerramento previsto para 6 de janeiro de 2027. O substituto usa a API Realtime da OpenAI."
+                        "chat_model": "Escolha GPT-Realtime 2.1 Mini para ler em voz alta o texto do Assist. Os modelos anteriores de síntese da OpenAI têm encerramento previsto para 6 de janeiro de 2027.",
+                        "prompt": "Para GPT-Realtime e GPT-4o mini TTS, descreva como pronunciar horários, números, nomes ou siglas. Exemplo em português do Brasil: leia 07:05 como sete e cinco e 18:30 como dezoito e trinta.",
+                        "tts_speed": "Velocidade da fala. Os modelos Realtime aceitam de 0,25 a 1,5 vez a velocidade normal."
                     }
                 },
                 "provider": {
@@ -328,6 +336,8 @@
                 "gpt-4o-mini-tts-2025-12-15": "GPT-4o mini TTS — Versão de dezembro de 2025, legada",
                 "gpt-4o-transcribe": "GPT-4o Transcribe — Alta precisão, legado",
                 "gpt-4o-transcribe-diarize": "GPT-4o Transcribe Diarize — Áudio com vários falantes, legado",
+                "gpt-realtime-2.1": "GPT-Realtime 2.1 — Leitura em voz alta com instruções",
+                "gpt-realtime-2.1-mini": "GPT-Realtime 2.1 Mini — Recomendado para leitura em voz alta",
                 "gpt-transcribe": "GPT-Transcribe — Recomendado para o Assist",
                 "scribe_v2": "Scribe v2 — Transcrição geral",
                 "scribe_v2_medical": "Scribe v2 Medical — Vocabulário clínico",
