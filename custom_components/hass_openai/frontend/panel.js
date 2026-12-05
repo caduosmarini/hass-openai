@@ -68,10 +68,28 @@ const STYLE = `
     background: var(--surface); overflow-wrap: anywhere;
   }
   .region { display: grid; gap: 16px; padding: 20px; min-width: 0; }
-  .region + .region { border-top: 1px solid var(--rule); }
+  .surface > :is(.region, .disclosure) + :is(.region, .disclosure) { border-top: 1px solid var(--rule); }
   .region p, small { color: var(--muted); }
   .region h2 + p { margin-top: 4px; }
-  .prompt-region > div:first-child { border-inline-start: 3px solid var(--accent); padding-inline-start: 10px; }
+  .disclosure > summary {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; min-height: 52px; padding: 12px 20px; cursor: pointer;
+    list-style: none; overflow-wrap: anywhere;
+  }
+  .disclosure > summary::-webkit-details-marker { display: none; }
+  .disclosure > summary::after {
+    content: ""; flex: none; width: 8px; height: 8px; margin-inline-end: 3px;
+    border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg);
+  }
+  .disclosure[open] > summary::after { transform: rotate(225deg); }
+  .disclosure > summary:hover { background: var(--background); }
+  .disclosure > summary:focus-visible { outline-offset: -3px; }
+  .disclosure > .region { padding-top: 0; }
+  .row-disclosure { border-top: 1px solid var(--rule); min-width: 0; }
+  .row-disclosure > summary { padding: 6px 9px; min-height: 42px; }
+  .row-disclosure .row { border: 0; padding: 5px 9px 14px; }
+  .row-disclosure .row > .bar { justify-content: flex-end; }
+  .prompt-region h2 { color: var(--accent); }
   .row {
     display: grid; gap: 12px; border-top: 1px solid var(--rule);
     padding-top: 14px; min-width: 0;
@@ -79,7 +97,6 @@ const STYLE = `
   .row-list { display: grid; gap: 12px; }
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; }
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .spread { justify-content: space-between; }
   input, select, textarea, button { font: inherit; }
   input:not([type=checkbox]), select, textarea {
     display: block; width: 100%; min-width: 0; color: var(--ink);
@@ -202,6 +219,7 @@ const STYLE = `
     .header { padding: 7px 12px; }
     .grid { grid-template-columns: 1fr; }
     .region { padding: 15px; }
+    .surface > .disclosure > summary { padding-inline: 15px; }
     .tabs { gap: 0 12px; }
     .footer { flex-wrap: wrap; }
   }
@@ -600,6 +618,7 @@ class HassOpenAIPanel extends HTMLElement {
       this._feedback, this._content, this._footer);
     this.shadowRoot.append(style, this._header, shell);
     this._tab = "shortcuts";
+    this._openSections = new Map();
     this._profiles = [];
     this._previewSerial = 0;
     this._beforeUnload = (event) => {
@@ -835,11 +854,23 @@ class HassOpenAIPanel extends HTMLElement {
     }
   }
 
+  _section(title, help, ...content) {
+    const key = JSON.stringify([this._profile.id, this._tab, title]);
+    const details = el("details", {class: "disclosure", open: this._openSections.get(key)},
+      el("summary", {}, el("h2", {}, title)),
+      el("div", {class: "region"}, help ? el("p", {}, help) : null, ...content));
+    details.addEventListener("toggle", () => {
+      if (details.isConnected) this._openSections.set(key, details.open);
+    });
+    return details;
+  }
+
   _rows(section, key, initial, renderRow, addLabel) {
     const container = el("div", {class: "row-list"});
     const current = () => this._draft.fields[section]?.[key] ?? [];
     const update = (rows) => this._update(section, {...this._draft.fields[section], [key]: rows});
-    const render = () => {
+    const openRows = () => Array.from(container.querySelectorAll(":scope > details"), (row) => row.open);
+    const render = (expanded = []) => {
       const list = current().map((value, index) => {
         const title = el("h3", {}, value.name || (initial.title ?? "Regra"));
         const change = (fieldName, newValue) => {
@@ -852,18 +883,21 @@ class HassOpenAIPanel extends HTMLElement {
           if (fieldName === "name") title.textContent = newValue || initial.title || "Regra";
         };
         const remove = el("button", {type: "button", onclick: () => {
+          const open = openRows().filter((_, other) => other !== index);
           update(current().filter((_, other) => other !== index));
-          render();
-          container.querySelector("[data-add]")?.focus();
+          render(open);
+          const summaries = container.querySelectorAll(":scope > details > summary");
+          (summaries[Math.min(index, summaries.length - 1)] ?? container.querySelector("[data-add]"))?.focus();
         }}, "Remover");
-        return el("article", {class: "row"},
-          el("div", {class: "bar spread"}, title, remove),
-          renderRow(value, change));
+        return el("details", {class: "disclosure row-disclosure", open: expanded[index]},
+          el("summary", {}, title),
+          el("div", {class: "row"}, renderRow(value, change), el("div", {class: "bar"}, remove)));
       });
       const add = el("button", {type: "button", "data-add": "", onclick: () => {
+        const open = openRows();
         update([...current(), {...initial.fields}]);
-        render();
-        container.querySelector("article:last-of-type input, article:last-of-type select, article:last-of-type textarea")?.focus();
+        render([...open, true]);
+        container.querySelector("details:last-of-type :is(input, select, textarea)")?.focus();
       }}, addLabel);
       container.replaceChildren(...list, el("div", {class: "bar"}, add));
     };
@@ -908,20 +942,20 @@ class HassOpenAIPanel extends HTMLElement {
     const set = (fieldName, value) => this._update(key, {...this._draft.fields[key], [fieldName]: value});
     return [
       region("Atalhos de conversa",
-        "Frases exatas podem rodar localmente. Outras formas de pedir podem ser classificadas pelo OpenAI Decisions. Se nenhum atalho se aplicar, o agente responde normalmente.",
+        "Frases exatas podem rodar localmente. O Decisions pode classificar outras formas de pedir.",
         toggle("Ativar atalhos", settings.enabled, (value) => set("enabled", value)),
-        toggle("Responder perguntas sobre a hora local", settings.local_time ?? true, (value) => set("local_time", value))),
-      region("Temperatura",
+        toggle("Responder perguntas sobre a hora local", settings.local_time ?? true, (value) => set("local_time", value)),
+        toggle("Controle de dispositivos", this._draft.fields.device_control,
+          (value) => this._update("device_control", value), "Permite executar atalhos de cena, de mídia e scripts.")),
+      this._section("Temperatura",
         "Escolha um sensor exposto ao Assist. Se definir cômodos ou dispositivos de origem, basta um dos filtros corresponder.",
         this._rows(key, "temperature_shortcuts", {title: "Atalho de temperatura", fields: {}},
           (row, change) => this._shortcutRow(row, change, false), "Adicionar atalho de temperatura")),
-      region("Cenas",
+      this._section("Cenas",
         "Escolha um auxiliar exposto ao Assist e a opção que ele deve receber.",
-        toggle("Controle de dispositivos", this._draft.fields.device_control,
-          (value) => this._update("device_control", value), "Permite que o agente execute atalhos de mídia, de cena e scripts."),
         this._rows(key, "scene_shortcuts", {title: "Atalho de cena", fields: {}},
           (row, change) => this._shortcutRow(row, change, true), "Adicionar atalho de cena")),
-      region("Parar música",
+      this._section("Parar música",
         "Ao ouvir “para”, o atalho interrompe a música que estiver tocando no player associado à origem. Requer Controle de dispositivos e um player exposto ao Assist.",
         this._rows(key, "music_stop_shortcuts", {title: "Parar música", fields: {}},
           (row, change) => el("div", {class: "grid"},
@@ -986,7 +1020,7 @@ class HassOpenAIPanel extends HTMLElement {
     const key = "conversation_routes";
     const options = this._draft.fields[key] ?? {};
     const set = (name, value) => this._update(key, {...this._draft.fields[key], [name]: value});
-    return region("Decisões com ações",
+    return this._section("Decisões com ações",
       "O OpenAI Decisions escolhe uma opção para o pedido. Quando nenhuma opção se aplica, o modelo principal responde.",
       toggle("Ativar decisões com ações", options.enabled, (value) => set("enabled", value)),
       editText("Pergunta do classificador", options.instructions, (value) => set("instructions", value), {
@@ -1011,15 +1045,15 @@ class HassOpenAIPanel extends HTMLElement {
       promptEditor(this._draft.fields.prompt, (value) => this._update("prompt", value),
         this._promptWrap ?? true, (enabled) => { this._promptWrap = enabled; },
         () => this._hass.states ?? {})),
-      region("Por cômodo", "Acrescenta instruções de acordo com o cômodo do dispositivo de origem.",
+      this._section("Por cômodo", "Acrescenta instruções de acordo com o cômodo do dispositivo de origem.",
         rules("area", "Cômodo", this._areaChoices)),
-      region("Por dispositivo", "Acrescenta instruções do dispositivo depois das regras do cômodo.",
+      this._section("Por dispositivo", "Acrescenta instruções do dispositivo depois das regras do cômodo.",
         rules("device", "Dispositivo", this._deviceChoices)),
     ];
     panels[0].classList.add("prompt-region");
     if (!relay) {
       const key = "conversation_decisions";
-      panels.push(region("Avaliar antes de responder", "Use cada resultado no prompt como decisao.nome_da_variavel.",
+      panels.push(this._section("Avaliar antes de responder", "Use cada resultado no prompt como decisao.nome_da_variavel.",
         toggle("Avaliar cada mensagem", this._draft.fields[key]?.enabled,
           (value) => this._update(key, {...this._draft.fields[key], enabled: value})),
         this._rows(key, "questions", {title: "Pergunta", fields: {}}, (row, change) => el("div", {class: "grid"},
@@ -1045,7 +1079,7 @@ class HassOpenAIPanel extends HTMLElement {
     const device = this._previewDevice ?? (relay ? this._draft.fields.device_id : "") ?? "";
     const result = el("div", {class: "result", "aria-live": "polite"});
     this._previewArea = result;
-    return region(shortcuts ? "Testar uma frase" : "Estimativa de tokens",
+    return this._section(shortcuts ? "Testar uma frase" : "Estimativa de tokens",
       shortcuts ? "O teste verifica os atalhos locais e chama o Decisions se necessário. Usa o rascunho e a origem selecionada. Nenhuma ação é executada."
         : "A prévia usa o rascunho e estima um token a cada quatro caracteres. Ferramentas e mensagens da conversa podem aumentar o total.",
       el("div", {class: "grid"},
@@ -1163,7 +1197,7 @@ class HassOpenAIPanel extends HTMLElement {
           ["instructions", "Seguir as instruções"], ["low", "Curta"],
           ["medium", "Equilibrada"], ["high", "Detalhada"],
         ], (value) => this._update("verbosity", value))),
-      region("Sessão de voz", "As configurações entram em vigor na próxima sessão.",
+      this._section("Sessão de voz", "As configurações entram em vigor na próxima sessão.",
         el("div", {class: "grid"},
           editText("Modelo Realtime", settings.chat_model === "inherit" ? "" : settings.chat_model,
             (value) => set("chat_model", value || "inherit"),
