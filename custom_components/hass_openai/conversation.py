@@ -9,25 +9,20 @@ from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, TemplateError
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import llm, template
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import OpenAIConfigEntry
 from .const import (
-    CONF_AREA_INSTRUCTIONS,
     CONF_CONVERSATION_DECISIONS,
     CONF_DECISION_QUESTIONS,
     CONF_DECISIONS_ENABLED,
-    CONF_DEVICE_INSTRUCTIONS,
-    CONF_ORIGIN_RULES,
-    CONF_ORIGIN_TARGET,
-    CONF_ORIGIN_TEXT,
     DOMAIN,
     RECOMMENDED_DECISION_MODEL,
 )
 from .decisions import async_evaluate_questions, conversation_questions
 from .entity import OpenAIBaseLLMEntity
+from .instructions import async_origin_instructions
 
 PARALLEL_UPDATES = 0
 _LOGGER = logging.getLogger(__name__)
@@ -136,7 +131,9 @@ class OpenAIConversationEntity(
 
         await self._async_handle_chat_log(
             chat_log,
-            origin_instructions=self._origin_instructions(user_input.device_id),
+            origin_instructions=async_origin_instructions(
+                self.hass, options, user_input.device_id
+            ),
             system_prompt=system_prompt,
         )
 
@@ -212,29 +209,3 @@ class OpenAIConversationEntity(
             return template.Template(
                 llm.DEFAULT_INSTRUCTIONS_PROMPT, self.hass
             ).async_render(variables, parse_result=False)
-
-    def _origin_instructions(self, device_id: str | None) -> str:
-        """Select instructions for the current device and its effective area."""
-        if not device_id:
-            return ""
-
-        options = self.subentry.data
-        area_rules = options.get(CONF_AREA_INSTRUCTIONS, {}).get(CONF_ORIGIN_RULES, [])
-        device_rules = options.get(CONF_DEVICE_INSTRUCTIONS, {}).get(
-            CONF_ORIGIN_RULES, []
-        )
-        area_id = None
-        if area_rules and (device := dr.async_get(self.hass).async_get(device_id)):
-            area_id = dr.async_get_effective_area_id(self.hass, device)
-
-        area_instructions = [
-            rule[CONF_ORIGIN_TEXT].strip()
-            for rule in area_rules
-            if area_id and rule[CONF_ORIGIN_TARGET] == area_id
-        ]
-        device_instructions = [
-            rule[CONF_ORIGIN_TEXT].strip()
-            for rule in device_rules
-            if rule[CONF_ORIGIN_TARGET] == device_id
-        ]
-        return "\n\n".join(filter(None, (*area_instructions, *device_instructions)))

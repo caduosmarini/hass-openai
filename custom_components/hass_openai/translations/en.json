@@ -223,6 +223,85 @@
         }
       }
     },
+    "realtime_relay": {
+      "abort": {
+        "entry_not_loaded": "Cannot configure the relay while the integration is disabled.",
+        "relay_official_endpoint_required": "Realtime relay requires the official OpenAI API endpoint. Check the API address in the integration settings."
+      },
+      "entry_type": "Realtime relay",
+      "error": {
+                "invalid_template": "Check the Jinja syntax in the instructions.",
+        "relay_token_required": "Enter a relay key to connect the Echo.",
+        "relay_token_invalid": "Use 32 to 256 printable ASCII characters without spaces."
+      },
+      "initiate_flow": {
+        "reconfigure": "Reconfigure Realtime relay",
+        "user": "Add Realtime relay"
+      },
+      "step": {
+        "init": {
+          "title": "Realtime relay",
+          "description": "Save the relay, then open **Reconfigure** to get the path to enter on the Echo.",
+          "data": {
+            "name": "Name",
+            "relay_token": "Relay key",
+            "device_id": "Source device",
+            "prompt": "General instructions"
+          },
+          "data_description": {
+            "relay_token": "Create a unique key with 32 to 256 printable ASCII characters and no spaces. Keep it for the **Key** field on the Echo.",
+            "device_id": "Select the Echo in Home Assistant to apply instructions for this device and its area.",
+            "prompt": "Adds instructions when the Echo starts a new Realtime session. Supports Home Assistant Jinja templates, including `states()` and `llm_context.device_id`."
+          },
+          "sections": {
+            "area_instructions": {
+              "name": "Instructions by area",
+              "description": "Adds matching plain-text rules for the area of the source device.",
+              "data": {
+                "rules": "Area rules"
+              }
+            },
+            "device_instructions": {
+              "name": "Instructions by device",
+              "description": "Adds matching plain-text rules for the source device after the area rules.",
+              "data": {
+                "rules": "Device rules"
+              }
+            }
+          }
+        },
+        "reconfigure": {
+          "title": "Reconfigure Realtime relay",
+          "description": "On the Echo, open **Voice → Realtime voice** and select **OpenAI**. In **Relay**, enter the Home Assistant `wss://` address followed by `{relay_path}`. Use an address the Echo can reach with a certificate it trusts. Paste the relay key into **Key** on the Echo.",
+          "data": {
+            "relay_token": "Relay key",
+            "device_id": "Source device",
+            "prompt": "General instructions"
+          },
+          "data_description": {
+            "relay_token": "Leave blank to keep the current key. If you enter a new key, enter it on the Echo as well.",
+            "device_id": "Select the Echo in Home Assistant to apply instructions for this device and its area.",
+            "prompt": "Adds instructions when the Echo starts a new Realtime session. Supports Home Assistant Jinja templates, including `states()` and `llm_context.device_id`."
+          },
+          "sections": {
+            "area_instructions": {
+              "name": "Instructions by area",
+              "description": "Adds matching plain-text rules for the area of the source device.",
+              "data": {
+                "rules": "Area rules"
+              }
+            },
+            "device_instructions": {
+              "name": "Instructions by device",
+              "description": "Adds matching plain-text rules for the source device after the area rules.",
+              "data": {
+                "rules": "Device rules"
+              }
+            }
+          }
+        }
+      }
+    },
     "stt": {
       "abort": {
         "elevenlabs_key_required": "Add an ElevenLabs API key in the integration's reconfiguration menu.",

@@ -5,6 +5,7 @@ Adapted for the Hass OpenAI custom integration.
 
 from abc import abstractmethod
 from collections.abc import Mapping
+from hashlib import sha256
 import json
 import logging
 from typing import Any, override
@@ -27,13 +28,15 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import (
     CONF_API_KEY,
+    CONF_DEVICE_ID,
     CONF_LLM_HASS_API,
     CONF_NAME,
     CONF_PROMPT,
     EntityStateAttribute,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import llm
+from homeassistant.exceptions import TemplateError
+from homeassistant.helpers import llm, template
 from homeassistant.helpers.field_visibility import FieldCondition
 from homeassistant.helpers.selector import (
     AreaSelector,
@@ -75,6 +78,8 @@ from .const import (
     CONF_ORIGIN_TEXT,
     CONF_PRO_MODE,
     CONF_PROVIDER,
+    CONF_RELAY_TOKEN,
+    CONF_RELAY_TOKEN_HASH,
     CONF_REASONING_EFFORT,
     CONF_REASONING_SUMMARY,
     CONF_RECOMMENDED,
@@ -111,6 +116,8 @@ from .const import (
     GPT_TRANSCRIBE_MODEL,
     PROVIDER_ELEVENLABS,
     PROVIDER_OPENAI,
+    REALTIME_RELAY_PATH,
+    REALTIME_RELAY_SUBENTRY_TYPE,
     REALTIME_TTS_MAX_SPEED,
     REALTIME_TTS_MODELS,
     RECOMMENDED_AI_TASK_OPTIONS,
@@ -474,7 +481,105 @@ class OpenAIConfigFlow(ConfigFlow, domain=DOMAIN):
             "ai_task_evaluate": OpenAISubentryEvaluationFlowHandler,
             "stt": OpenAISubentrySTTFlowHandler,
             "tts": OpenAISubentryTTSFlowHandler,
+            REALTIME_RELAY_SUBENTRY_TYPE: OpenAIRealtimeRelayFlowHandler,
         }
+
+
+class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
+    """Configure an OpenAI Realtime relay for a paired device."""
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Start adding a relay."""
+        return await self.async_step_init(user_input)
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Create a relay and its credential."""
+        return self._async_relay_form(user_input, "init")
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Edit the relay and optionally replace its credential."""
+        return self._async_relay_form(user_input, "reconfigure")
+
+    @callback
+    def _async_relay_form(
+        self, user_input: dict[str, Any] | None, step_id: str
+    ) -> SubentryFlowResult:
+        entry = self._get_entry()
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="entry_not_loaded")
+        if get_base_url(entry.data) != DEFAULT_BASE_URL:
+            return self.async_abort(reason="relay_official_endpoint_required")
+
+        subentry = (
+            self._get_reconfigure_subentry() if step_id == "reconfigure" else None
+        )
+        schema: VolDictType = {}
+        if subentry is None:
+            schema[probatio.Required(CONF_NAME, default="Relay Realtime")] = str
+        schema.update(
+            {
+                probatio.Optional(CONF_RELAY_TOKEN): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                ),
+                probatio.Optional(CONF_DEVICE_ID): DeviceSelector(),
+                probatio.Optional(CONF_PROMPT): TemplateSelector(),
+                probatio.Optional(CONF_AREA_INSTRUCTIONS): _origin_instructions_section(
+                    AreaSelector(), "area_instruction_rule"
+                ),
+                probatio.Optional(CONF_DEVICE_INSTRUCTIONS): _origin_instructions_section(
+                    DeviceSelector(), "device_instruction_rule"
+                ),
+            }
+        )
+
+        saved = subentry.data if subentry is not None else {}
+        options = dict(saved if user_input is None else user_input)
+        token = options.pop(CONF_RELAY_TOKEN, "")
+        options.pop(CONF_RELAY_TOKEN_HASH, None)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            token_hash = saved.get(CONF_RELAY_TOKEN_HASH)
+            if not token and not token_hash:
+                errors[CONF_RELAY_TOKEN] = "relay_token_required"
+            elif token and (
+                not 32 <= len(token) <= 256
+                or any(not "!" <= char <= "~" for char in token)
+            ):
+                errors[CONF_RELAY_TOKEN] = "relay_token_invalid"
+            elif token:
+                token_hash = sha256(token.encode("ascii")).hexdigest()
+
+            if prompt := options.get(CONF_PROMPT):
+                try:
+                    template.Template(prompt, self.hass).ensure_valid()
+                except TemplateError:
+                    errors[CONF_PROMPT] = "invalid_template"
+
+            if not errors:
+                options[CONF_RELAY_TOKEN_HASH] = token_hash
+                if subentry is None:
+                    name = options.pop(CONF_NAME).strip() or "Relay Realtime"
+                    return self.async_create_entry(title=name, data=options)
+                return self.async_update_and_abort(entry, subentry, data=options)
+
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(schema), options
+            ),
+            errors=errors,
+            description_placeholders={
+                "relay_path": f"{REALTIME_RELAY_PATH}/{entry.entry_id}/{subentry.subentry_id}"
+            }
+            if subentry is not None
+            else None,
+        )
 
 
 class OpenAISubentryFlowHandler(ConfigSubentryFlow):

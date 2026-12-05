@@ -39,6 +39,7 @@ from .const import (
     RECOMMENDED_STT_OPTIONS,
     RECOMMENDED_TTS_OPTIONS,
 )
+from .realtime_relay import RealtimeRelayView
 
 PLATFORMS = (Platform.AI_TASK, Platform.CONVERSATION, Platform.STT, Platform.TTS)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -63,6 +64,7 @@ def create_client(hass: HomeAssistant, data: Mapping[str, Any]) -> openai.AsyncC
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up OpenAI Conversation."""
     await async_migrate_integration(hass)
+    hass.http.register_view(RealtimeRelayView(hass))
 
     return True
 

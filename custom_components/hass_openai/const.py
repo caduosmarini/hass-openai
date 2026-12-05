@@ -22,6 +22,11 @@ DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_ELEVENLABS_STT_MODEL = "scribe_v2"
 DEFAULT_ELEVENLABS_TTS_MODEL = "eleven_flash_v2_5"
 
+REALTIME_RELAY_PATH = "/api/hass_openai/realtime"
+REALTIME_RELAY_SUBENTRY_TYPE = "realtime_relay"
+CONF_RELAY_TOKEN = "relay_token"
+CONF_RELAY_TOKEN_HASH = "relay_token_hash"
+
 PROVIDER_OPENAI = "openai"
 PROVIDER_ELEVENLABS = "elevenlabs"
 

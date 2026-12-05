@@ -104,6 +104,17 @@ Selecione a voz no assistente de voz. Os modelos Realtime aceitam velocidade de 
 
 Com GPT-Realtime 2.1 ou 2.1 Mini como voz, o OpenAI Personalizado entrega o áudio ao Assist em trechos durante a síntese. Em dispositivos TECHO5, a opção **Reply delivery → Streamed** reproduz o áudio conforme ele chega depois que o agente termina a resposta. Com **Early**, o Assist pode começar a voz enquanto um agente compatível ainda gera o texto. A síntese aguarda uma frase ou um parágrafo inicial e lê o restante quando estiver disponível. Respostas curtas podem sair de uma vez. [Modos do TECHO5](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#two-wake-words-two-assistants) · [Streaming no Assist](https://contributors.home-assistant.io/core/entities/tts/)
 
+### Prompt do Realtime do Echo no Home Assistant
+
+O **Relay Realtime** permite editar no Home Assistant as instruções de uma sessão de voz do TECHO5 com a OpenAI. O Echo envia o áudio pelo relay e continua chamando as ferramentas do Home Assistant pelo MCP configurado no aparelho.
+
+1. Em **Configurações → Dispositivos e serviços → OpenAI Personalizado**, adicione um **Relay Realtime** na conta com o endpoint oficial da OpenAI. Gere uma chave aleatória para o relay, com 32 a 256 caracteres ASCII sem espaços. Guarde-a para usar no Echo.
+2. Selecione o dispositivo do Echo e salve as **Instruções gerais**. As regras por cômodo usam a área atual desse dispositivo. As regras por dispositivo são aplicadas depois das do cômodo.
+3. Abra **Reconfigurar** no relay criado para obter o caminho do endpoint. Na página do Echo, em **Voice → Realtime voice**, selecione **OpenAI** e informe em **Relay** o endereço HTTPS do Home Assistant com o esquema `wss://`, seguido desse caminho. O endereço precisa ser acessível a partir do Echo e usar um certificado aceito pelo aparelho. Se houver proxy reverso, ele precisa encaminhar o WebSocket e o cabeçalho `Authorization`. [Proxy reverso no Home Assistant](https://www.home-assistant.io/integrations/http/#reverse-proxies)
+4. No campo de chave do provedor, cole a chave do relay. Selecione o modelo e a palavra de ativação no Echo e salve. A integração usa a chave OpenAI da conta para conectar à API.
+
+Ao abrir uma nova sessão, o relay acrescenta as instruções gerais e as do cômodo e do dispositivo às instruções que o Echo envia. Se você já copiou seu prompt para o Echo, pode mover esse texto para o relay. O campo geral aceita Jinja, incluindo `states('input_text.prompt_extra_chatgpt')` e `llm_context.device_id`. Para atualizar o prompt, edite o relay no Home Assistant e inicie uma nova sessão de voz. [Configuração Realtime do TECHO5](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#realtime-voice)
+
 ## Código de origem
 
 Esta versão deriva da [integração oficial OpenAI no Home Assistant Core 2026.11.3](https://github.com/home-assistant/core/tree/92da9f154079459b9e547126f9bd9fce726de16a/homeassistant/components/openai_conversation). A pasta `translations` inclui textos em inglês e português do Brasil.

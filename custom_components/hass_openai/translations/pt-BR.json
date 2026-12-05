@@ -174,6 +174,85 @@
                 }
             }
         },
+        "realtime_relay": {
+            "abort": {
+                "entry_not_loaded": "Não é possível configurar o relay enquanto a integração estiver desabilitada.",
+                "relay_official_endpoint_required": "O relay Realtime requer o endpoint oficial da OpenAI. Verifique o endereço da API nas configurações da integração."
+            },
+            "entry_type": "Relay Realtime",
+            "error": {
+                "invalid_template": "Confira a sintaxe Jinja nas instruções.",
+                "relay_token_required": "Informe uma chave do relay para conectar o Echo.",
+                "relay_token_invalid": "Use de 32 a 256 caracteres ASCII imprimíveis, sem espaços."
+            },
+            "initiate_flow": {
+                "reconfigure": "Reconfigurar relay Realtime",
+                "user": "Adicionar relay Realtime"
+            },
+            "step": {
+                "init": {
+                    "title": "Relay Realtime",
+                    "description": "Salve o relay e abra **Reconfigurar** para ver o caminho que você vai usar no Echo.",
+                    "data": {
+                        "name": "Nome",
+                        "relay_token": "Chave do relay",
+                        "device_id": "Dispositivo de origem",
+                        "prompt": "Instruções gerais"
+                    },
+                    "data_description": {
+                        "relay_token": "Crie uma chave exclusiva de 32 a 256 caracteres ASCII imprimíveis, sem espaços. Guarde-a para usar no campo **Key** do Echo.",
+                        "device_id": "Selecione o Echo no Home Assistant para aplicar as instruções do aparelho e do cômodo onde ele está.",
+                        "prompt": "Acrescenta instruções quando o Echo inicia uma nova sessão Realtime. Aceita templates Jinja do Home Assistant, incluindo `states()` e `llm_context.device_id`."
+                    },
+                    "sections": {
+                        "area_instructions": {
+                            "name": "Instruções por cômodo",
+                            "description": "Acrescenta as regras em texto simples do cômodo do dispositivo de origem.",
+                            "data": {
+                                "rules": "Regras por cômodo"
+                            }
+                        },
+                        "device_instructions": {
+                            "name": "Instruções por dispositivo",
+                            "description": "Acrescenta as regras em texto simples do dispositivo de origem depois das regras do cômodo.",
+                            "data": {
+                                "rules": "Regras por dispositivo"
+                            }
+                        }
+                    }
+                },
+                "reconfigure": {
+                    "title": "Reconfigurar relay Realtime",
+                    "description": "No Echo, abra **Voice → Realtime voice** e selecione **OpenAI**. Em **Relay**, informe o endereço `wss://` do Home Assistant seguido de `{relay_path}`. Use um endereço que o Echo consiga acessar com um certificado aceito pelo aparelho. Cole a chave do relay em **Key** no Echo.",
+                    "data": {
+                        "relay_token": "Chave do relay",
+                        "device_id": "Dispositivo de origem",
+                        "prompt": "Instruções gerais"
+                    },
+                    "data_description": {
+                        "relay_token": "Deixe em branco para manter a chave atual. Se informar uma nova chave, atualize-a também no Echo.",
+                        "device_id": "Selecione o Echo no Home Assistant para aplicar as instruções do aparelho e do cômodo onde ele está.",
+                        "prompt": "Acrescenta instruções quando o Echo inicia uma nova sessão Realtime. Aceita templates Jinja do Home Assistant, incluindo `states()` e `llm_context.device_id`."
+                    },
+                    "sections": {
+                        "area_instructions": {
+                            "name": "Instruções por cômodo",
+                            "description": "Acrescenta as regras em texto simples do cômodo do dispositivo de origem.",
+                            "data": {
+                                "rules": "Regras por cômodo"
+                            }
+                        },
+                        "device_instructions": {
+                            "name": "Instruções por dispositivo",
+                            "description": "Acrescenta as regras em texto simples do dispositivo de origem depois das regras do cômodo.",
+                            "data": {
+                                "rules": "Regras por dispositivo"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "stt": {
             "abort": {
                 "elevenlabs_key_required": "Informe a chave da ElevenLabs em Reconfigurar na entrada da integração.",
