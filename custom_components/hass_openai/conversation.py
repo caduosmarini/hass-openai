@@ -53,6 +53,7 @@ from .decision_routes import (
     DecisionRoute,
     async_eligible_decision_questions,
     async_execute_decision_route,
+    exact_decision_routes,
 )
 from .decisions import (
     MAX_DECISIONS_QUESTIONS,
@@ -232,6 +233,23 @@ class OpenAIConversationEntity(
                 return self._record_direct_response(chat_log, response)
         elif trace:
             trace.step("exact", outcome="disabled")
+
+        if not local_match and routes:
+            matches = exact_decision_routes(routes, user_input.text)
+            local_match = bool(matches)
+            if len(matches) == 1:
+                route = matches[0]
+                if trace:
+                    trace.step("exact", name=route.name, outcome="selected")
+                response = await async_execute_decision_route(self.hass, user_input, route)
+                if trace:
+                    self._record_action(trace, response)
+                if isinstance(response, ActionFailure):
+                    failure = response
+                elif response is not None:
+                    return self._record_direct_response(chat_log, response)
+            elif local_match and trace:
+                trace.step("exact", outcome="fallback", count=len(matches))
 
         # Core can reuse the system prompt when tools are enabled. Keep a stable
         # placeholder in that cache and replace it only in the provider request.

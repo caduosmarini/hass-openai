@@ -238,7 +238,7 @@ class ConversationShortcut:
         return bool(self.source_areas or self.source_devices)
 
 
-def _normalize_sentence(text: str) -> str:
+def normalize_shortcut_sentence(text: str) -> str:
     """Normalize accents, case and punctuation while still matching all words."""
     return " ".join(_WORDS.findall(_strip_accents(text)))
 
@@ -357,7 +357,7 @@ def conversation_shortcuts(
                 source_devices=_source_ids(row, CONF_SHORTCUT_SOURCE_DEVICES),
             )
             for sentence in sentences:
-                normalized = _normalize_sentence(sentence)
+                normalized = normalize_shortcut_sentence(sentence)
                 if (
                     not normalized
                     or normalized in time_sentences
@@ -414,13 +414,13 @@ def exact_shortcuts(
     routes: Sequence[ConversationShortcut], text: str
 ) -> tuple[ConversationShortcut, ...]:
     """Find whole-utterance matches without reading target states or running actions."""
-    normalized = _normalize_sentence(text)
+    normalized = normalize_shortcut_sentence(text)
     if not normalized:
         return ()
     return tuple(
         route
         for route in routes
-        if any(_normalize_sentence(sentence) == normalized for sentence in route.sentences)
+        if any(normalize_shortcut_sentence(sentence) == normalized for sentence in route.sentences)
     )
 
 
@@ -429,7 +429,7 @@ def matches_local_time(settings: Mapping[str, object], text: str) -> bool:
     return bool(
         settings.get(CONF_SHORTCUTS_ENABLED, False)
         and settings.get(CONF_SHORTCUT_LOCAL_TIME, True)
-        and _normalize_sentence(text) in (_TIME_SENTENCES | _PORTUGUESE_TIME_ALIASES)
+        and normalize_shortcut_sentence(text) in (_TIME_SENTENCES | _PORTUGUESE_TIME_ALIASES)
     )
 
 
@@ -516,7 +516,7 @@ async def async_music_shortcut(
     llm_apis: str | Sequence[str] | None,
 ) -> tuple[MusicAction, State] | None:
     """Resolve an exact command against the configured player's current state."""
-    action = _MUSIC_ACTION_BY_PHRASE.get(_normalize_sentence(text)) or _volume_action(text, exact=True)
+    action = _MUSIC_ACTION_BY_PHRASE.get(normalize_shortcut_sentence(text)) or _volume_action(text, exact=True)
     if action is not None and (
         player := await _async_music_player(hass, settings, device_id, user_id, llm_apis)
     ) is not None and _music_action_available(hass, player, action):
@@ -540,7 +540,7 @@ async def async_shortcut_phrase_catalog(
         for route in routes
         if route.sentences
     ]
-    claimed = {_normalize_sentence(text) for route in routes for text in route.sentences}
+    claimed = {normalize_shortcut_sentence(text) for route in routes for text in route.sentences}
     if settings.get(CONF_SHORTCUT_LOCAL_TIME, True):
         phrases = _TIME_SENTENCES | _PORTUGUESE_TIME_ALIASES
         if unclaimed := sorted(phrases - claimed):
@@ -825,7 +825,7 @@ async def async_local_shortcut(
     """Report a local match separately from the result of executing it."""
     if not settings.get(CONF_SHORTCUTS_ENABLED, False):
         return False, None
-    text = _normalize_sentence(user_input.text)
+    text = normalize_shortcut_sentence(user_input.text)
     if not text:
         return False, None
     matches = exact_shortcuts(routes, user_input.text)

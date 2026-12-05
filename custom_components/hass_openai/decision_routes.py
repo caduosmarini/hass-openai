@@ -25,10 +25,12 @@ from .const import (
     CONF_DECISIONS_ENABLED,
     CONF_DECISION_QUESTIONS,
     CONF_ORIGIN_TEXT,
+    CONF_SHORTCUT_SENTENCES,
     CONF_SHORTCUT_SOURCE_AREAS,
     CONF_SHORTCUT_SOURCE_DEVICES,
     LOGGER,
 )
+from .conversation_shortcuts import normalize_shortcut_sentence
 from .instructions import async_origin_area_id
 
 _MAX_OPTIONS = 254  # Each question also includes a normal-conversation choice.
@@ -50,6 +52,7 @@ class DecisionRoute:
     reply: str | None = None
     source_areas: frozenset[str] = frozenset()
     source_devices: frozenset[str] = frozenset()
+    sentences: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +122,13 @@ def _decision_routes(settings: Mapping[str, object]) -> tuple[DecisionRoute, ...
                 raise ValueError("The script reply must be text")
             reply = custom_reply.strip() or None
 
+        text = row.get(CONF_SHORTCUT_SENTENCES, "")
+        if not isinstance(text, str):
+            raise ValueError("As frases exatas da opção devem ser texto.")
+        sentences = tuple(line.strip() for line in text.splitlines() if line.strip())
+        if any(not normalize_shortcut_sentence(sentence) for sentence in sentences):
+            raise ValueError(f"As frases exatas de {name} precisam conter palavras ou números.")
+
         routes.append(
             DecisionRoute(
                 name,
@@ -128,6 +138,7 @@ def _decision_routes(settings: Mapping[str, object]) -> tuple[DecisionRoute, ...
                 reply,
                 _origin_ids(row, CONF_SHORTCUT_SOURCE_AREAS),
                 _origin_ids(row, CONF_SHORTCUT_SOURCE_DEVICES),
+                sentences,
             )
         )
     return tuple(routes)
@@ -195,6 +206,21 @@ def async_eligible_decision_questions(
         if routes:
             eligible.append(replace(question, routes=routes))
     return tuple(eligible)
+
+
+def exact_decision_routes(
+    questions: Sequence[DecisionQuestion], text: str
+) -> tuple[DecisionRoute, ...]:
+    """Match complete phrases after both levels of origin filtering."""
+    normalized = normalize_shortcut_sentence(text)
+    if not normalized:
+        return ()
+    return tuple(
+        route
+        for question in questions
+        for route in question.routes
+        if any(normalize_shortcut_sentence(sentence) == normalized for sentence in route.sentences)
+    )
 
 
 async def async_execute_decision_route(

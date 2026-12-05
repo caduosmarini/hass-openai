@@ -143,6 +143,9 @@ const STYLE = `
     display: grid; gap: 8px; min-width: 0; padding: 10px;
     border: 1px solid var(--rule); border-radius: 8px; background: var(--background);
   }
+  .phrase-suggestions { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .phrase-suggestions li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .phrase-suggestions li button { flex: none; }
   .settings-box .shortcut-detail-body > small { display: block; margin-top: 8px; }
   .shortcut-fields { display: grid; gap: 12px; min-width: 0; }
   .shortcut-overview strong { display: block; }
@@ -1023,7 +1026,7 @@ class HassOpenAIPanel extends HTMLElement {
   _update(key, value) {
     this._draft.fields[key] = value;
     this._invalidatePreview();
-    if (["conversation_shortcuts", "device_control"].includes(key)) this._invalidatePhraseCatalog?.();
+    if (["conversation_shortcuts", "conversation_routes", "device_control"].includes(key)) this._invalidatePhraseCatalog?.();
     this._renderFooter();
   }
 
@@ -1304,7 +1307,69 @@ class HassOpenAIPanel extends HTMLElement {
     ];
   }
 
-  _decisionRouteRow(row, change) {
+  _decisionPhraseEditor(row, change, questionName) {
+    const editor = editText("Frases exatas, uma por linha", row.sentences, (value) => change("sentences", value),
+      {multiline: true, help: "Uma frase cadastrada pula a triagem e respeita os filtros de origem da pergunta e da opção."});
+    const input = editor.querySelector("textarea");
+    const result = el("div", {"aria-live": "polite"});
+    const context = () => ({option_name: row.name ?? "", instructions: row.instructions ?? "",
+      question_name: questionName() ?? ""});
+    const normalize = (text) => text.normalize("NFD").toLowerCase().replace(/\p{M}/gu, "")
+      .match(/[\p{L}\p{N}]+/gu)?.join(" ");
+    const generate = el("button", {type: "button", onclick: async () => {
+      const fields = context();
+      if (!fields.instructions.trim()) {
+        result.replaceChildren(el("p", {}, "Preencha quando escolher esta opção para gerar sugestões."));
+        return;
+      }
+      const sourceIsCurrent = () => JSON.stringify(fields) === JSON.stringify(context());
+      generate.disabled = true;
+      result.replaceChildren(el("p", {}, "Gerando sugestões…"));
+      try {
+        const {suggestions} = await this._hass.callWS({
+          type: "hass_openai/panel/suggest_phrases",
+          entry_id: this._profile.entryId, subentry_id: this._profile.id,
+          ...fields, sentences: input.value,
+        });
+        if (!result.isConnected) return;
+        if (!sourceIsCurrent()) {
+          result.replaceChildren(el("p", {}, "A opção mudou. Gere sugestões novamente."));
+          return;
+        }
+        const currentPhrases = () => new Set(input.value.split(/\r?\n/).map(normalize));
+        const available = suggestions.filter((phrase) => !currentPhrases().has(normalize(phrase)));
+        result.replaceChildren(available.length ? el("ul", {class: "phrase-suggestions"},
+          available.map((phrase) => {
+            const add = el("button", {type: "button", "aria-label": `Adicionar “${phrase}”`, onclick: () => {
+              if (!sourceIsCurrent()) {
+                result.replaceChildren(el("p", {}, "A opção mudou. Gere sugestões novamente."));
+                return;
+              }
+              if (!currentPhrases().has(normalize(phrase))) {
+                input.value = [input.value.trimEnd(), phrase].filter(Boolean).join("\n");
+                change("sentences", input.value);
+              }
+              add.disabled = true;
+              add.textContent = "Adicionada";
+            }}, "Adicionar");
+            return el("li", {}, el("span", {}, phrase), add);
+          })) : el("p", {}, "Nenhuma frase nova foi sugerida."));
+      } catch (error) {
+        if (result.isConnected) result.replaceChildren(
+          el("p", {class: "failure"}, formError(error, "Não foi possível gerar sugestões.")));
+      } finally {
+        generate.disabled = false;
+      }
+    }}, "Gerar sugestões de frases exatas");
+    return el("div", {class: "row-list"}, editor, el("div", {class: "bar"}, generate), result);
+  }
+
+  _decisionRouteRow(row, update, questionName) {
+    const draft = {...row};
+    const change = (key, value) => {
+      draft[key] = value;
+      update(key, value);
+    };
     const actionFields = el("div", {class: "row-list"});
     let entityId = row.entity_id;
     let reply = row.reply;
@@ -1342,8 +1407,10 @@ class HassOpenAIPanel extends HTMLElement {
         ["script", "Executar um script"], ["reply", "Responder com texto fixo"],
         ["llm", "Encaminhar ao modelo principal"],
       ], changeAction, {required: true})),
-      editText("Quando escolher esta opção", row.instructions, (value) => change("instructions", value),
-        {multiline: true, required: true}),
+      el("div", {class: "row-list"},
+        editText("Quando escolher esta opção", row.instructions, (value) => change("instructions", value),
+          {multiline: true, required: true}),
+        this._decisionPhraseEditor(draft, change, questionName)),
       actionFields,
       pickMany("Cômodos de origem", row.source_areas, this._areaChoices, (value) => change("source_areas", value)),
       pickMany("Dispositivos de origem", row.source_devices, this._deviceChoices, (value) => change("source_devices", value), true));
@@ -1366,7 +1433,6 @@ class HassOpenAIPanel extends HTMLElement {
         return row.action === "llm" ? "Encaminhar ao modelo principal" : "";
       },
     };
-    const renderOption = (row, change) => this._decisionRouteRow(row, change);
     const renderQuestion = (question, change, optionList, legacy = false) => el("div", {class: "row-list"},
       el("details", {class: "disclosure settings-box", open: !legacy && !question.name},
         el("summary", {}, el("div", {}, el("strong", {}, "Configuração da pergunta"),
@@ -1393,7 +1459,8 @@ class HassOpenAIPanel extends HTMLElement {
         description.textContent = describeQuestion(current);
       };
       const optionList = this._rowList(() => this._draft.fields[key].options ?? [],
-        (rows) => change("options", rows), optionRow, renderOption, "Adicionar opção");
+        (rows) => change("options", rows), optionRow,
+        (row, update) => this._decisionRouteRow(row, update, () => this._draft.fields[key].name), "Adicionar opção");
       legacyQuestion = el("details", {class: "disclosure settings-box"},
         el("summary", {}, el("div", {}, title, description)),
         el("div", {class: "row"}, renderQuestion(options, change, optionList, true)));
@@ -1407,11 +1474,15 @@ class HassOpenAIPanel extends HTMLElement {
         removeLabel: "Remover pergunta", describe: describeQuestion,
       }, (question, change) => {
         let currentOptions = question.options ?? [];
+        let questionName = question.name;
         const optionList = this._rowList(() => currentOptions, (rows) => {
           currentOptions = rows;
           change("options", rows);
-        }, optionRow, renderOption, "Adicionar opção");
-        return renderQuestion(question, change, optionList);
+        }, optionRow, (row, update) => this._decisionRouteRow(row, update, () => questionName), "Adicionar opção");
+        return renderQuestion(question, (key, value) => {
+          if (key === "name") questionName = value;
+          change(key, value);
+        }, optionList);
       }, "Adicionar pergunta"));
   }
 
@@ -1683,6 +1754,9 @@ class HassOpenAIPanel extends HTMLElement {
         }));
     });
     return el("div", {}, matches("Frases exatas", exact),
+      response.exact_decision_fallback ? el("p", {}, exact.length > 1
+        ? "Mais de uma opção corresponde à frase. O pedido seguiria para a conversa normal."
+        : "A opção encaminharia o pedido à conversa normal, sem consultar o Decisions.") : null,
       response.origin_without_area ? el("p", {},
         "O dispositivo de origem está sem cômodo no Home Assistant. Atalhos restritos a um cômodo só entram se também estiverem vinculados a esse dispositivo.") : null,
       matches("Atalhos disponíveis para essa origem", response.eligible_shortcuts ?? []),
