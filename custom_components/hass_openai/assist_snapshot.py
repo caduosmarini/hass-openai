@@ -17,7 +17,7 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er, in
 from .const import LOGGER
 
 # Leave room for the model's instructions, tools, and conversation context.
-_MAX_SNAPSHOT_BYTES = 32 * 1024
+_MAX_SNAPSHOT_BYTES = 128 * 1024
 _compact_json = partial(json.dumps, ensure_ascii=False, separators=(",", ":"))
 
 type _AttributeValue = str | int | float | bool | list[str]

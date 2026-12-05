@@ -144,7 +144,7 @@ Ao abrir uma nova sessão, o relay acrescenta as instruções gerais e as do cô
 
 Em **Verbosidade da resposta**, escolha **Curta**, **Equilibrada** ou **Detalhada** para definir o tamanho padrão da fala. **Seguir as instruções** usa o tamanho indicado no prompt. As regras por cômodo e dispositivo podem pedir outro nível de detalhe.
 
-Ative **Carregar entidades do Assist no início da sessão** para enviar à OpenAI os IDs, nomes, apelidos e estados das entidades expostas ao Assist, agrupadas por cômodo. Estados comuns, valores numéricos, datas e a opção selecionada de cada ajudante `input_select` refletem o início da sessão. O MCP continua disponível para consultar textos livres e estados atualizados. Se o inventário exceder 32 KiB, a sessão abre com a consulta sob demanda.
+Ative **Carregar entidades do Assist no início da sessão** para enviar à OpenAI os IDs, nomes, apelidos e estados das entidades expostas ao Assist, agrupadas por cômodo. Estados, opções de seletores e atributos refletem o início da sessão. O inventário tem um limite de 128 KiB. As opções e os atributos ocupam o espaço disponível após os dados básicos. Se os dados básicos excederem o limite, a sessão abre com consulta sob demanda pelo MCP.
 
 O formulário do relay mostra a **Estimativa de tokens iniciais**, antes do áudio. Ela separa as instruções do relay, o inventário do Assist e, depois que o Echo abrir uma sessão pelo relay, o prompt e os esquemas das ferramentas enviados pelo aparelho. A estimativa usa um token para cada quatro caracteres de texto e soma os valores disponíveis. Para recalcular com os campos preenchidos sem salvar, marque **Atualizar estimativa de tokens** e envie o formulário.
 
