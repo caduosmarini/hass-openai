@@ -122,6 +122,19 @@ const STYLE = `
   .row-disclosure > summary { padding: 6px 9px; min-height: 42px; }
   .row-disclosure .row { border: 0; padding: 5px 9px 14px; }
   .row-disclosure .row > .bar { justify-content: flex-end; }
+  .row-description { display: block; }
+  .row-description:empty, .row-disclosure[open] > summary .row-description { display: none; }
+  .scene-fields { display: grid; gap: 12px; min-width: 0; }
+  .scene-overview strong { display: block; }
+  .scene-overview p { max-width: none; }
+  .scene-details > details { border-top: 1px solid var(--rule); }
+  .scene-details > details:last-child { border-bottom: 1px solid var(--rule); }
+  .scene-details summary { justify-content: flex-start; padding: 8px 9px; }
+  .scene-detail-label { flex: 1; }
+  .scene-detail-label small { display: block; }
+  .scene-detail-value { max-width: 48%; text-align: end; }
+  .scene-detail-body { padding: 4px 9px 12px; }
+  .scene-detail-body > small { display: block; margin-top: 8px; }
   .prompt-region h2 { color: var(--accent); }
   .row {
     display: grid; gap: 12px; border-top: 1px solid var(--rule);
@@ -276,6 +289,9 @@ const STYLE = `
   .history-steps small { margin-inline-start: 7px; }
   .history-steps p { margin-top: 2px; }
   .loading { border-radius: 6px; height: 22px; background: var(--rule); width: min(100%, 30ch); }
+  @media (max-width: 740px) {
+    .scene-fields .grid { grid-template-columns: 1fr; }
+  }
   @media (max-width: 620px) {
     .shell { padding: 14px 12px 8px; }
     .header { padding: 7px 12px; }
@@ -1076,6 +1092,7 @@ class HassOpenAIPanel extends HTMLElement {
     const render = (expanded = []) => {
       const list = current().map((value, index) => {
         const title = el("h3", {}, value.name || (initial.title ?? "Regra"));
+        const description = initial.describe && el("small", {class: "row-description"}, initial.describe(value));
         const change = (fieldName, newValue) => {
           const rows = current().slice();
           const updated = {...rows[index]};
@@ -1084,6 +1101,7 @@ class HassOpenAIPanel extends HTMLElement {
           rows[index] = updated;
           update(rows);
           if (fieldName === "name") title.textContent = newValue || initial.title || "Regra";
+          if (description) description.textContent = initial.describe(updated);
         };
         const remove = el("button", {type: "button", onclick: () => {
           const open = openRows().filter((_, other) => other !== index);
@@ -1091,9 +1109,9 @@ class HassOpenAIPanel extends HTMLElement {
           render(open);
           const summaries = container.querySelectorAll(":scope > details > summary");
           (summaries[Math.min(index, summaries.length - 1)] ?? container.querySelector("[data-add]"))?.focus();
-        }}, "Remover");
+        }}, initial.removeLabel ?? "Remover");
         return el("details", {class: "disclosure row-disclosure", open: expanded[index]},
-          el("summary", {}, title),
+          el("summary", {}, description ? el("div", {}, title, description) : title),
           el("div", {class: "row"}, renderRow(value, change), el("div", {class: "bar"}, remove)));
       });
       const add = el("button", {type: "button", "data-add": "", onclick: () => {
@@ -1115,34 +1133,87 @@ class HassOpenAIPanel extends HTMLElement {
     );
   }
 
-  _shortcutRow(row, change, scene) {
-    const entity = this._entities.find((item) => item.id === row.entity_id);
-    const option = scene ? el("div") : null;
-    const updateOption = (choices, value) => {
-      option.replaceChildren(choices?.length
-        ? pick("Opção do auxiliar", value, choices, (next) => change("option", next))
-        : editText("Opção do auxiliar", value, (next) => change("option", next)));
-    };
-    if (scene) updateOption(entity?.options, row.option);
-    const destination = pick(scene ? "Auxiliar de seleção" : "Sensor de temperatura", row.entity_id,
-      this._targetChoices(scene ? "input_select" : "sensor", row.entity_id), (id) => {
-        change("entity_id", id);
-        if (scene) {
-          change("option", "");
-          updateOption(this._entities.find((item) => item.id === id)?.options, "");
-        }
-      });
+  _shortcutOriginFields(row, change) {
+    return [
+      pickMany("Cômodos de origem", row.source_areas, this._areaChoices, (value) => change("source_areas", value)),
+      pickMany("Dispositivos de origem", row.source_devices, this._deviceChoices, (value) => change("source_devices", value), true),
+    ];
+  }
+
+  _temperatureShortcutRow(row, change) {
     return el("div", {class: "grid"},
       editText("Nome do atalho", row.name, (value) => change("name", value)),
-      destination, option,
+      pick("Sensor de temperatura", row.entity_id, this._targetChoices("sensor", row.entity_id),
+        (id) => change("entity_id", id)),
       editText("Quando usar", row.instructions, (value) => change("instructions", value), {
         multiline: true,
       }),
       editText("Frases exatas, uma por linha", row.sentences, (value) => change("sentences", value), {
         multiline: true,
       }),
-      pickMany("Cômodos de origem", row.source_areas, this._areaChoices, (value) => change("source_areas", value)),
-      pickMany("Dispositivos de origem", row.source_devices, this._deviceChoices, (value) => change("source_devices", value), true));
+      this._shortcutOriginFields(row, change));
+  }
+
+  _sceneActionLabel(row) {
+    if (!row.entity_id || !row.option) return "";
+    const name = this._entities.find((item) => item.id === row.entity_id)?.name ?? row.entity_id;
+    return `${name}: ${row.option}`;
+  }
+
+  _sceneShortcutRow(row, change) {
+    const current = {...row};
+    const action = el("strong");
+    const origin = el("p");
+    const phraseCount = el("small", {class: "scene-detail-value"});
+    const originNames = el("small", {class: "scene-detail-value"});
+    const refreshSummary = () => {
+      const phrases = (current.sentences ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const origins = [[current.source_areas, this._areaChoices], [current.source_devices, this._deviceChoices]]
+        .flatMap(([ids, choices]) => (ids ?? []).map((id) => choices.find(([key]) => key === id)?.[1] ?? id));
+      const destination = this._sceneActionLabel(current);
+      const request = phrases[0] ? `“${phrases[0]}”` : "Pedido reconhecido pelo Decisions";
+      action.textContent = destination ? `${request} → ${destination}` : "Escolha o auxiliar e a opção.";
+      origin.textContent = origins.length ? `Origem permitida · ${origins.join(" ou ")}` : "Aceita pedidos de qualquer origem.";
+      phraseCount.textContent = phrases.length === 0 ? "Nenhuma"
+        : phrases.length === 1 ? "1 frase" : `${phrases.length} frases`;
+      originNames.textContent = origins.join(" ou ") || "Qualquer origem";
+    };
+    const update = (key, value) => {
+      current[key] = value;
+      change(key, value);
+      refreshSummary();
+    };
+    const option = el("div");
+    const renderOption = () => {
+      const options = this._entities.find((item) => item.id === current.entity_id)?.options;
+      const select = (value) => update("option", value);
+      option.replaceChildren(options?.length
+        ? pick("Opção", current.option, options, select)
+        : editText("Opção", current.option, select));
+    };
+    const auxiliary = pick("Auxiliar", row.entity_id, this._targetChoices("input_select", row.entity_id), (id) => {
+      update("entity_id", id);
+      update("option", "");
+      renderOption();
+    });
+    const details = (heading, help, value, ...fields) => el("details", {class: "disclosure"},
+      el("summary", {}, el("span", {class: "scene-detail-label"}, el("strong", {}, heading), el("small", {}, help)), value),
+      el("div", {class: "scene-detail-body"}, fields));
+    renderOption();
+    refreshSummary();
+    return el("div", {class: "scene-fields"},
+      el("div", {class: "scene-overview"}, action, origin),
+      editText("Nome do atalho", row.name, (value) => update("name", value)),
+      el("div", {class: "grid"}, auxiliary, option),
+      editText("Quando usar o Decisions", row.instructions, (value) => update("instructions", value), {
+        multiline: true,
+      }),
+      el("div", {class: "scene-details"},
+        details("Frases exatas", "Uma frase exata roda direto.", phraseCount,
+          editText("Frases exatas, uma por linha", row.sentences, (value) => update("sentences", value), {multiline: true})),
+        details("Filtros de origem", "Cômodos ou dispositivos que podem acionar o atalho.", originNames,
+          el("div", {class: "grid"}, this._shortcutOriginFields(row, update)),
+          el("small", {}, "Basta corresponder a um dos filtros. Com os dois vazios, o atalho vale para qualquer origem."))));
   }
 
   _shortcuts() {
@@ -1172,11 +1243,13 @@ class HassOpenAIPanel extends HTMLElement {
       this._section("Temperatura",
         "Escolha um sensor exposto ao Assist. Se definir cômodos ou dispositivos de origem, basta um dos filtros corresponder.",
         this._rows(key, "temperature_shortcuts", {title: "Atalho de temperatura", fields: {}},
-          (row, change) => this._shortcutRow(row, change, false), "Adicionar atalho de temperatura")),
+          (row, change) => this._temperatureShortcutRow(row, change), "Adicionar atalho de temperatura")),
       this._section("Cenas",
         "Escolha um auxiliar exposto ao Assist e a opção que ele deve receber.",
-        this._rows(key, "scene_shortcuts", {title: "Atalho de cena", fields: {}},
-          (row, change) => this._shortcutRow(row, change, true), "Adicionar atalho de cena")),
+        this._rows(key, "scene_shortcuts", {
+          title: "Atalho de cena", fields: {}, removeLabel: "Remover atalho",
+          describe: (row) => this._sceneActionLabel(row),
+        }, (row, change) => this._sceneShortcutRow(row, change), "Adicionar atalho de cena")),
       this._section("Controles de mídia",
         "Vincule um player exposto ao Assist ao dispositivo de origem. Além de controlar a reprodução, diga “aumenta o volume” ou “baixa o volume” para ajustar em 5 pontos percentuais, ou “coloca o volume em 37%” para definir um valor. Os comandos dependem dos recursos do player e de Controle de dispositivos ativo.",
         this._rows(key, "music_stop_shortcuts", {title: "Player vinculado", fields: {}},
