@@ -104,7 +104,11 @@ from .conversation_history import (
     async_conversation_history,
     history_limit,
 )
-from .decision_routes import DecisionRoute, async_eligible_decision_routes, decision_routes
+from .decision_routes import (
+    DecisionRoute,
+    async_eligible_decision_questions,
+    decision_route_questions,
+)
 from .decisions import async_evaluate_questions, conversation_questions
 from .instructions import (
     async_conversation_instructions,
@@ -199,6 +203,19 @@ _SHORTCUT_FIELDS = {
 }
 _REQUIRED_SHORTCUT_FIELDS = (CONF_NAME, CONF_ENTITY_ID, CONF_ORIGIN_TEXT)
 _SHORTCUT_IDENTITY = (CONF_NAME, CONF_ENTITY_ID)
+_DECISION_OPTIONS = _Rows(
+    {
+        CONF_NAME: _TEXT,
+        CONF_ORIGIN_TEXT: _TEXT,
+        CONF_ACTION: probatio.Schema(probatio.In((_SCRIPT, "reply", "llm"))),
+        CONF_ENTITY_ID: _OPTIONAL_TEXT,
+        "reply": _OPTIONAL_TEXT,
+        CONF_SHORTCUT_SOURCE_AREAS: _IDS,
+        CONF_SHORTCUT_SOURCE_DEVICES: _IDS,
+    },
+    (CONF_NAME,),
+    (CONF_NAME, CONF_ORIGIN_TEXT, CONF_ACTION),
+)
 _PROFILE_FIELDS = {
     conversation.DOMAIN: {
         **_COMMON_FIELDS,
@@ -237,20 +254,23 @@ _PROFILE_FIELDS = {
         },
         CONF_CONVERSATION_ROUTES: {
             CONF_DECISIONS_ENABLED: _BOOL,
+            CONF_NAME: _TEXT,
             CONF_ORIGIN_TEXT: _TEXT,
             "include_context": _BOOL,
-            CONF_OPTIONS: _Rows(
+            CONF_SHORTCUT_SOURCE_AREAS: _IDS,
+            CONF_SHORTCUT_SOURCE_DEVICES: _IDS,
+            CONF_OPTIONS: _DECISION_OPTIONS,
+            CONF_DECISION_QUESTIONS: _Rows(
                 {
                     CONF_NAME: _TEXT,
                     CONF_ORIGIN_TEXT: _TEXT,
-                    CONF_ACTION: probatio.Schema(probatio.In((_SCRIPT, "reply", "llm"))),
-                    CONF_ENTITY_ID: _OPTIONAL_TEXT,
-                    "reply": _OPTIONAL_TEXT,
+                    "include_context": _BOOL,
                     CONF_SHORTCUT_SOURCE_AREAS: _IDS,
                     CONF_SHORTCUT_SOURCE_DEVICES: _IDS,
+                    CONF_OPTIONS: _DECISION_OPTIONS,
                 },
                 (CONF_NAME,),
-                (CONF_NAME, CONF_ORIGIN_TEXT, CONF_ACTION),
+                (CONF_NAME, CONF_ORIGIN_TEXT),
             ),
         },
     },
@@ -398,7 +418,7 @@ def _async_merge_settings(
     if CONF_CONVERSATION_ROUTES in changed and (
         routes := settings[CONF_CONVERSATION_ROUTES]
     ).get(CONF_DECISIONS_ENABLED):
-        decision_routes(routes)
+        decision_route_questions(routes)
     return settings
 
 
@@ -671,13 +691,13 @@ async def _async_classify_preview(
     inventory: str,
 ) -> dict[str, Any]:
     settings = options.get(CONF_CONVERSATION_ROUTES, {})
-    routes = async_eligible_decision_routes(hass, settings, device_id, _llm_apis(options))
+    routes = async_eligible_decision_questions(hass, settings, device_id, _llm_apis(options))
     if not routes and not shortcuts:
         return {"status": "no_options"}
     if (client := getattr(entry, "runtime_data", None)) is None:
         return {"status": "unavailable"}
     evidence = text
-    if routes and settings.get("include_context", True):
+    if any(question.include_context for question in routes):
         evidence = json.dumps(
             {
                 "agent_prompt": "\n\n".join(filter(None, (instructions, inventory))),
@@ -725,12 +745,15 @@ async def _async_classify_preview(
 
     result = await async_route_request(
         text, shortcuts, evaluate, custom=routes,
-        custom_instructions=settings.get("instructions", ""), custom_evidence=evidence,
+        custom_evidence=evidence,
         shortcut_instructions="\n\n".join(filter(None, (instructions, origin))),
         shortcut_area=async_origin_area_name(hass, device_id) if shortcuts else None,
         min_probability=min_confidence / 100,
         triage_min_probability=triage_confidence / 100,
     )
+    if calls:
+        for option in calls[0]["questions"][0]["options"]:
+            option["label"] = result.triage_labels.get(option["key"], option["key"])
     route = result.route
     status = "error" if any(call["status"] in {"error", "timeout"} for call in calls) else "fallback"
     selection = None
@@ -751,6 +774,7 @@ async def _async_classify_preview(
         "triage_probability": result.triage_probability,
         "calls": result.calls,
         "call_details": calls,
+        "eligible_questions": [question.name for question in routes],
         "min_confidence": min_confidence,
         "triage_confidence": triage_confidence,
     }
@@ -765,14 +789,13 @@ def _preview_decision_answer(
     options = []
     for key, description in question["criteria"].items():
         probability = answer.probabilities.get(key)
-        if probability is not None or key == answer.choice:
-            options.append({
-                "key": key,
-                "description": "Conversa normal" if key == FALLBACK_CHOICE else description,
-                "probability": (
-                    probability if probability is not None and 0 <= probability <= 1 else None
-                ),
-            })
+        options.append({
+            "key": key,
+            "description": "Conversa normal" if key == FALLBACK_CHOICE else description,
+            "probability": (
+                probability if probability is not None and 0 <= probability <= 1 else None
+            ),
+        })
     return {"choice": answer.choice, "options": options}
 
 

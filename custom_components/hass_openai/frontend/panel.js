@@ -1085,9 +1085,13 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   _rows(section, key, initial, renderRow, addLabel) {
-    const container = el("div", {class: "row-list"});
     const current = () => this._draft.fields[section]?.[key] ?? [];
     const update = (rows) => this._update(section, {...this._draft.fields[section], [key]: rows});
+    return this._rowList(current, update, initial, renderRow, addLabel);
+  }
+
+  _rowList(current, update, initial, renderRow, addLabel) {
+    const container = el("div", {class: "row-list"});
     const openRows = () => Array.from(container.querySelectorAll(":scope > details"), (row) => row.open);
     const render = (expanded = []) => {
       const list = current().map((value, index) => {
@@ -1118,7 +1122,7 @@ class HassOpenAIPanel extends HTMLElement {
         const open = openRows();
         update([...current(), {...initial.fields}]);
         render([...open, true]);
-        container.querySelector("details:last-of-type :is(input, select, textarea)")?.focus();
+        container.querySelector(":scope > details:last-of-type :is(input, select, textarea)")?.focus();
       }}, addLabel);
       container.replaceChildren(...list, el("div", {class: "bar"}, add));
     };
@@ -1314,16 +1318,35 @@ class HassOpenAIPanel extends HTMLElement {
     const key = "conversation_routes";
     const options = this._draft.fields[key] ?? {};
     const set = (name, value) => this._update(key, {...this._draft.fields[key], [name]: value});
-    return this._section("Decisões com ações",
-      "O OpenAI Decisions escolhe uma opção para o pedido. Quando nenhuma opção se aplica, o modelo principal responde.",
-      toggle("Ativar decisões com ações", options.enabled, (value) => set("enabled", value)),
-      editText("Pergunta do classificador", options.instructions, (value) => set("instructions", value), {
-        multiline: true, help: "Descreva o que o classificador deve identificar no pedido.",
+    const hasExistingQuestion = Boolean(options.instructions || options.options?.length);
+    const optionRow = {title: "Opção da decisão", fields: {action: "reply"}};
+    const renderOption = (row, change) => this._decisionRouteRow(row, change);
+    const renderQuestion = (question, change, optionList) => el("div", {class: "row-list"},
+      editText("Pergunta do classificador", question.instructions, (value) => change("instructions", value), {
+        multiline: true, help: "Descreva o que o Decisions deve identificar no pedido.",
       }),
-      toggle("Incluir contexto da conversa", options.include_context ?? true, (value) => set("include_context", value),
-        "Envia ao classificador as instruções renderizadas e as mensagens de texto mantidas na conversa, além do pedido atual."),
-      this._rows(key, "options", {title: "Opção da decisão", fields: {action: "reply"}},
-        (row, change) => this._decisionRouteRow(row, change), "Adicionar opção"));
+      el("div", {class: "grid"}, this._shortcutOriginFields(question, change)),
+      el("small", {}, "A pergunta vale para qualquer origem se os dois filtros estiverem vazios. Se preencher os dois, basta coincidir com o cômodo ou com o dispositivo."),
+      toggle("Incluir contexto da conversa", question.include_context ?? true, (value) => change("include_context", value),
+        "Envia as instruções do agente e o histórico disponível junto com a fala atual."),
+      optionList);
+    return this._section("Decisões com ações",
+      "A triagem escolhe uma pergunta disponível para a origem do pedido. O Decisions avalia apenas as opções dessa pergunta. Se nenhuma se aplicar, o agente responde normalmente.",
+      toggle("Ativar decisões com ações", options.enabled, (value) => set("enabled", value)),
+      hasExistingQuestion ? this._section("Pergunta existente", null,
+        editText("Nome da pergunta", options.name, (value) => set("name", value),
+          {placeholder: "Decisões com ações"}),
+        renderQuestion(options, set, this._rows(key, "options", optionRow, renderOption, "Adicionar opção"))) : null,
+      this._rows(key, "questions", {title: "Pergunta do Decisions", fields: {}}, (question, change) => {
+        let currentOptions = question.options ?? [];
+        const optionList = this._rowList(() => currentOptions, (rows) => {
+          currentOptions = rows;
+          change("options", rows);
+        }, optionRow, renderOption, "Adicionar opção");
+        return el("div", {class: "row-list"},
+          editText("Nome da pergunta", question.name, (value) => change("name", value), {required: true}),
+          renderQuestion(question, change, optionList));
+      }, "Adicionar pergunta"));
   }
 
   _prompts() {
@@ -1547,7 +1570,7 @@ class HassOpenAIPanel extends HTMLElement {
           options.length ? el("details", {}, el("summary", {}, "Percentuais das opções"), el("ul", {},
             options.slice().sort((a, b) => (b.probability ?? -1) - (a.probability ?? -1)).map((option) =>
               el("li", {}, typeof option.probability === "number" ? percent.format(option.probability) : "—",
-                " · ", option.description)))) : null);
+                " · ", option.label ?? option.description)))) : null);
         }));
     });
     return el("div", {}, matches("Frases exatas", exact),
@@ -1558,6 +1581,8 @@ class HassOpenAIPanel extends HTMLElement {
         decision.calls ? el("p", {}, decision.calls === 1 ? "1 chamada" : `${decision.calls} chamadas`) : null,
         decision.min_confidence !== undefined ? el("p", {},
           `Limites usados · triagem ${decision.triage_confidence}% · ação ${decision.min_confidence}%`) : null,
+        decision.eligible_questions?.length ? el("p", {},
+          "Perguntas disponíveis · ", decision.eligible_questions.join(" · ")) : null,
         calls,
         el("p", {}, outcome ?? ""),
         decision.selection ? el("p", {}, decision.selection.name,

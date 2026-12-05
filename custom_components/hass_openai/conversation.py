@@ -19,6 +19,7 @@ from homeassistant.helpers import intent, llm
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import OpenAIConfigEntry
+from .action_failure import ActionFailure
 from .assist_snapshot import async_assist_snapshot
 from .const import (
     CONF_CONVERSATION_DECISIONS,
@@ -48,8 +49,9 @@ from .conversation_shortcuts import (
     async_local_shortcut,
 )
 from .decision_routes import (
+    DecisionQuestion,
     DecisionRoute,
-    async_eligible_decision_routes,
+    async_eligible_decision_questions,
     async_execute_decision_route,
 )
 from .decisions import (
@@ -200,12 +202,13 @@ class OpenAIConversationEntity(
         prompt = options.get(CONF_PROMPT) or llm.DEFAULT_INSTRUCTIONS_PROMPT
 
         decisions = None
+        failure = None
         local_match = False
         route_settings = options.get(CONF_CONVERSATION_ROUTES, {})
         routes = ()
         if user_input.text.strip():
             try:
-                routes = async_eligible_decision_routes(
+                routes = async_eligible_decision_questions(
                     self.hass,
                     route_settings,
                     user_input.device_id,
@@ -223,7 +226,9 @@ class OpenAIConversationEntity(
                 local_only=bool(routes),
                 trace=trace,
             )
-            if response is not None:
+            if isinstance(response, ActionFailure):
+                failure = response
+            elif response is not None:
                 return self._record_direct_response(chat_log, response)
         elif trace:
             trace.step("exact", outcome="disabled")
@@ -246,6 +251,8 @@ class OpenAIConversationEntity(
         except conversation.ConverseError as err:
             if trace:
                 trace.step("error", error=type(err).__name__)
+            if failure is not None:
+                return self._record_recovery_error(user_input, chat_log)
             return err.as_conversation_result()
 
         system_prompt = None
@@ -281,9 +288,9 @@ class OpenAIConversationEntity(
             system_prompt = core_prompt
 
         origin = async_origin_instructions(self.hass, options, user_input.device_id)
-        if routes and not local_match:
+        if routes and not local_match and failure is None:
             evidence = user_input.text
-            if route_settings.get("include_context", True):
+            if any(question.include_context for question in routes):
                 context_prompt = (
                     system_prompt
                     if system_prompt is not None
@@ -309,25 +316,36 @@ class OpenAIConversationEntity(
                     },
                     ensure_ascii=False,
                 )
-            if (response := await self._async_route(
+            response = await self._async_route(
                 user_input,
-                route_settings,
                 routes,
                 evidence,
                 shortcut_settings,
                 options.get(CONF_LLM_HASS_API),
                 trace,
-            )) is not None:
+            )
+            if isinstance(response, ActionFailure):
+                failure = response
+            elif response is not None:
                 return self._record_direct_response(chat_log, response)
 
         start = len(chat_log.content)
         if trace:
             trace.step("llm", outcome="started")
-        await self._async_handle_chat_log(
-            chat_log,
-            origin_instructions=origin,
-            system_prompt=system_prompt,
-        )
+        if failure is not None:
+            origin = "\n\n".join(filter(None, (origin, failure.model_context())))
+        try:
+            await self._async_handle_chat_log(
+                chat_log,
+                origin_instructions=origin,
+                system_prompt=system_prompt,
+            )
+        except HomeAssistantError as err:
+            if failure is None:
+                raise
+            if trace:
+                trace.step("llm", outcome="error", error=type(err).__name__)
+            return self._record_recovery_error(user_input, chat_log)
         if trace:
             tools = [
                 item.tool_name for item in chat_log.content[start:]
@@ -335,7 +353,23 @@ class OpenAIConversationEntity(
             ]
             trace.step("llm", outcome="completed", tools=tools)
 
-        return conversation.async_get_result_from_chat_log(user_input, chat_log)
+        result = conversation.async_get_result_from_chat_log(user_input, chat_log)
+        if failure is not None and result.response.error_code is not None:
+            return self._record_recovery_error(user_input, chat_log)
+        return result
+
+    def _record_recovery_error(
+        self, user_input: conversation.ConversationInput, chat_log: conversation.ChatLog
+    ) -> conversation.ConversationResult:
+        language = self.hass.config.language if user_input.language == "*" else user_input.language
+        portuguese = language.lower().replace("_", "-").split("-", 1)[0] == "pt"
+        response = intent.IntentResponse(language)
+        response.async_set_error(
+            intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
+            "O atalho falhou e não consegui concluir o pedido de outra forma."
+            if portuguese else "The shortcut failed and I couldn't complete the request another way.",
+        )
+        return self._record_direct_response(chat_log, response)
 
     def _record_direct_response(
         self, chat_log: conversation.ChatLog, response: intent.IntentResponse
@@ -352,13 +386,12 @@ class OpenAIConversationEntity(
     async def _async_route(
         self,
         user_input: conversation.ConversationInput,
-        settings: Mapping[str, object],
-        routes: tuple[DecisionRoute, ...],
+        routes: tuple[DecisionQuestion, ...],
         evidence: str,
         shortcut_settings: Mapping[str, object],
         llm_apis: str | list[str] | None,
         trace: ConversationTrace | None = None,
-    ) -> intent.IntentResponse | None:
+    ) -> intent.IntentResponse | ActionFailure | None:
         """Classify against configured choices, then execute only the selected action."""
         try:
             shortcuts = async_eligible_shortcuts(
@@ -381,7 +414,6 @@ class OpenAIConversationEntity(
             shortcuts,
             self._routing_evaluator(trace),
             custom=routes,
-            custom_instructions=settings["instructions"],
             custom_evidence=evidence,
             shortcut_instructions=(
                 await self._async_shortcut_instructions(user_input) if shortcuts else ""
@@ -404,7 +436,12 @@ class OpenAIConversationEntity(
         return response
 
     @staticmethod
-    def _record_action(trace: ConversationTrace, response: intent.IntentResponse | None) -> None:
+    def _record_action(
+        trace: ConversationTrace, response: intent.IntentResponse | ActionFailure | None
+    ) -> None:
+        if isinstance(response, ActionFailure):
+            trace.step("action", outcome="error", name=response.action, error=response.reason)
+            return
         if response is None:
             outcome = "fallback"
         else:
@@ -508,7 +545,7 @@ class OpenAIConversationEntity(
         *,
         local_only: bool = False,
         trace: ConversationTrace | None = None,
-    ) -> tuple[intent.IntentResponse | None, dict[str, str | float | None] | None, bool]:
+    ) -> tuple[intent.IntentResponse | ActionFailure | None, dict[str, str | float | None] | None, bool]:
         """Try local shortcuts before selecting one configured route with Decisions."""
         if not user_input.text.strip():
             return None, None, False

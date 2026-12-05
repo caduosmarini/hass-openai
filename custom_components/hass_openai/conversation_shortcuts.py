@@ -47,6 +47,7 @@ from homeassistant.core import HomeAssistant, State, callback, valid_entity_id
 from homeassistant.helpers import intent, llm
 from homeassistant.util import dt as dt_util
 
+from .action_failure import ActionFailure
 from .const import (
     CONF_MUSIC_STOP_SHORTCUTS,
     CONF_ORIGIN_TEXT,
@@ -630,8 +631,8 @@ async def async_execute_shortcut(
     hass: HomeAssistant,
     user_input: ConversationInput,
     shortcut: ConversationShortcut,
-) -> intent.IntentResponse | None:
-    """Use an exposed and authorized shortcut target, or allow normal routing."""
+) -> intent.IntentResponse | ActionFailure:
+    """Use an exposed and authorized shortcut target, or report why it failed."""
     language = _response_language(hass, user_input)
     if shortcut.kind == "time":
         return _clock_response(language)
@@ -645,7 +646,7 @@ async def async_execute_shortcut(
             or not user.is_active
             or not user.permissions.check_entity(entity_id, permission)
         ):
-            return None
+            return ActionFailure("Configured shortcut", "Access to the shortcut target was denied.")
 
     exposed = hass.data.get(DATA_EXPOSED_ENTITIES)
     state = hass.states.get(entity_id)
@@ -653,23 +654,22 @@ async def async_execute_shortcut(
         shortcut.kind
     ]
     if (
-        state is None
-        or state.domain != expected_domain
-        or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE)
-        or exposed is None
+        exposed is None
         or not exposed.async_get_should_expose(ASSISTANT, entity_id)
     ):
-        return None
+        return ActionFailure("Configured shortcut", "The shortcut target is not exposed to Assist.")
+    if state is None or state.domain != expected_domain or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+        return ActionFailure(shortcut.name, "The shortcut target is unavailable.", entity_id)
 
     if shortcut.music_action is not None:
         if not _music_action_available(hass, state, shortcut.music_action):
-            return None
+            return ActionFailure(shortcut.name, "The player cannot perform this action in its current state.", entity_id)
         return await _async_execute_music_action(hass, user_input, shortcut.music_action, state)
     portuguese = _is_portuguese(language)
     response = intent.IntentResponse(language)
     if temperature:
         if (reply := _temperature_reply(state, portuguese)) is None:
-            return None
+            return ActionFailure(shortcut.name, "The sensor did not provide a usable temperature.", entity_id)
         response.response_type = intent.IntentResponseType.QUERY_ANSWER
         response.async_set_speech(reply)
         response.async_set_states([state])
@@ -684,7 +684,9 @@ async def async_execute_shortcut(
         or option not in available
         or not hass.services.has_service(INPUT_SELECT, SERVICE_SELECT_OPTION)
     ):
-        return None
+        return ActionFailure(
+            shortcut.name, "The configured scene option or its service is unavailable.", entity_id, option
+        )
 
     try:
         await hass.services.async_call(
@@ -698,6 +700,10 @@ async def async_execute_shortcut(
         LOGGER.warning(
             "Conversation shortcut selection failed (%s)", type(err).__name__
         )
+        return ActionFailure(
+            shortcut.name, f"Scene service failed ({type(err).__name__}).",
+            entity_id, option, may_have_run=True,
+        )
     else:
         updated = hass.states.get(entity_id)
         if updated is not None and updated.state == option:
@@ -707,19 +713,15 @@ async def async_execute_shortcut(
             response.async_set_states([updated])
             return response
 
-    # Dispatch may already have changed the state, so never retry via the LLM.
-    response.async_set_error(
-        intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
-        "Não consegui confirmar a seleção."
-        if portuguese
-        else "I couldn't confirm the selection.",
+    return ActionFailure(
+        shortcut.name, "The service returned but the selected option could not be confirmed.",
+        entity_id, option, may_have_run=True,
     )
-    return response
 
 
 async def _async_execute_music_action(
     hass: HomeAssistant, user_input: ConversationInput, action: MusicAction, player: State
-) -> intent.IntentResponse:
+) -> intent.IntentResponse | ActionFailure:
     language = _response_language(hass, user_input)
     portuguese = _is_portuguese(language)
     response = intent.IntentResponse(language)
@@ -739,11 +741,9 @@ async def _async_execute_music_action(
         LOGGER.warning(
             "Conversation music action %s failed (%s)", action.service, type(err).__name__
         )
-        response.async_set_error(
-            intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
-            ("Não consegui ajustar o volume." if portuguese else "I couldn't adjust the volume.")
-            if volume is not None
-            else ("Não consegui controlar a reprodução." if portuguese else "I couldn't control playback."),
+        return ActionFailure(
+            action.label, f"Media service {action.service} failed ({type(err).__name__}).",
+            player.entity_id, f"{volume:.0%}" if volume is not None else None, may_have_run=True,
         )
     else:
         if volume is None:
@@ -763,7 +763,7 @@ async def async_local_shortcut(
     llm_apis: str | Sequence[str] | None,
     *,
     on_match: Callable[[str], None] | None = None,
-) -> tuple[bool, intent.IntentResponse | None]:
+) -> tuple[bool, intent.IntentResponse | ActionFailure | None]:
     """Report a local match separately from the result of executing it."""
     if not settings.get(CONF_SHORTCUTS_ENABLED, False):
         return False, None

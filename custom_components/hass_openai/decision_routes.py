@@ -1,7 +1,7 @@
 """Validate and execute configured Conversation Decisions routes."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, cast
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL
@@ -20,8 +20,10 @@ from homeassistant.core import HomeAssistant, callback, valid_entity_id
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import intent, llm
 
+from .action_failure import ActionFailure
 from .const import (
     CONF_DECISIONS_ENABLED,
+    CONF_DECISION_QUESTIONS,
     CONF_ORIGIN_TEXT,
     CONF_SHORTCUT_SOURCE_AREAS,
     CONF_SHORTCUT_SOURCE_DEVICES,
@@ -30,6 +32,7 @@ from .const import (
 from .instructions import async_origin_area_id
 
 _MAX_OPTIONS = 254  # Each question also includes a normal-conversation choice.
+_MAX_QUESTIONS = 250  # Leave room in triage for four built-in groups and fallback.
 _MAX_DECISION_TEXT_LENGTH = 1048576
 _RESERVED_SERVICES = frozenset(ScriptService)
 
@@ -45,6 +48,18 @@ class DecisionRoute:
     action: DecisionAction
     entity_id: str | None = None
     reply: str | None = None
+    source_areas: frozenset[str] = frozenset()
+    source_devices: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionQuestion:
+    """A classifier question with its own options, context and allowed origins."""
+
+    name: str
+    instructions: str
+    routes: tuple[DecisionRoute, ...]
+    include_context: bool
     source_areas: frozenset[str] = frozenset()
     source_devices: frozenset[str] = frozenset()
 
@@ -65,7 +80,7 @@ def _origin_ids(options: Mapping[str, object], key: str) -> frozenset[str]:
     return frozenset(value.strip() for value in values)
 
 
-def decision_routes(settings: Mapping[str, object]) -> tuple[DecisionRoute, ...]:
+def _decision_routes(settings: Mapping[str, object]) -> tuple[DecisionRoute, ...]:
     """Validate the classifier and convert its configured options to routes."""
     instructions = _required_text(settings, CONF_ORIGIN_TEXT)
     if len(instructions) > _MAX_DECISION_TEXT_LENGTH:
@@ -118,39 +133,73 @@ def decision_routes(settings: Mapping[str, object]) -> tuple[DecisionRoute, ...]
     return tuple(routes)
 
 
+def decision_route_questions(settings: Mapping[str, object]) -> tuple[DecisionQuestion, ...]:
+    """Read multiple questions and keep the existing single-question format working."""
+    questions = settings.get(CONF_DECISION_QUESTIONS, ())
+    if not isinstance(questions, (list, tuple)):
+        raise ValueError("Invalid Decisions questions.")
+    rows = list(questions)
+    if settings.get(CONF_ORIGIN_TEXT) or settings.get("options"):
+        rows.insert(0, {**settings, CONF_NAME: settings.get(CONF_NAME) or "Decisões com ações"})
+    if not 1 <= len(rows) <= _MAX_QUESTIONS:
+        raise ValueError(f"Configure between 1 and {_MAX_QUESTIONS} Decisions questions.")
+
+    parsed = []
+    names = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ValueError("Invalid Decisions question.")
+        name = _required_text(row, CONF_NAME)
+        if name.casefold() in names:
+            raise ValueError("Use a distinct name for each Decisions question.")
+        names.add(name.casefold())
+        parsed.append(DecisionQuestion(
+            name, _required_text(row, CONF_ORIGIN_TEXT), _decision_routes(row),
+            cast(bool, row.get("include_context", True)),
+            _origin_ids(row, CONF_SHORTCUT_SOURCE_AREAS),
+            _origin_ids(row, CONF_SHORTCUT_SOURCE_DEVICES),
+        ))
+    return tuple(parsed)
+
+
 @callback
-def async_eligible_decision_routes(
+def async_eligible_decision_questions(
     hass: HomeAssistant,
     settings: Mapping[str, object],
     device_id: str | None,
     llm_apis: str | Sequence[str] | None,
-) -> tuple[DecisionRoute, ...]:
-    """Select classifier options available to this origin and agent."""
+) -> tuple[DecisionQuestion, ...]:
+    """Filter both questions and their individual options by the actual origin."""
     if not settings.get(CONF_DECISIONS_ENABLED, False):
         return ()
-    routes = decision_routes(settings)
-    area_id = (
-        async_origin_area_id(hass, device_id)
-        if device_id and any(route.source_areas for route in routes)
-        else None
-    )
+    questions = decision_route_questions(settings)
+    area_id = async_origin_area_id(hass, device_id) if device_id and any(
+        question.source_areas or any(route.source_areas for route in question.routes)
+        for question in questions
+    ) else None
     selected_apis = (llm_apis,) if isinstance(llm_apis, str) else llm_apis or ()
     allow_scripts = llm.LLM_API_ASSIST in selected_apis
-    return tuple(
-        route
-        for route in routes
-        if (allow_scripts or route.action != "script")
-        and (
-            not (route.source_areas or route.source_devices)
-            or device_id in route.source_devices
-            or area_id in route.source_areas
+
+    def matches(areas: frozenset[str], devices: frozenset[str]) -> bool:
+        return not (areas or devices) or device_id in devices or area_id in areas
+
+    eligible = []
+    for question in questions:
+        if not matches(question.source_areas, question.source_devices):
+            continue
+        routes = tuple(
+            route for route in question.routes
+            if (allow_scripts or route.action != "script")
+            and matches(route.source_areas, route.source_devices)
         )
-    )
+        if routes:
+            eligible.append(replace(question, routes=routes))
+    return tuple(eligible)
 
 
 async def async_execute_decision_route(
     hass: HomeAssistant, user_input: ConversationInput, route: DecisionRoute
-) -> intent.IntentResponse | None:
+) -> intent.IntentResponse | ActionFailure | None:
     """Respond locally or call the one configured, authorized script."""
     language = (
         hass.config.language if user_input.language == "*" else user_input.language
@@ -171,26 +220,25 @@ async def async_execute_decision_route(
             or not user.is_active
             or not user.permissions.check_entity(entity_id, POLICY_CONTROL)
         ):
-            return None
+            return ActionFailure("Configured script", "Access to the script was denied.")
 
     exposed = hass.data.get(DATA_EXPOSED_ENTITIES)
     state = hass.states.get(entity_id)
     if (
-        state is None
-        or state.domain != SCRIPT
-        or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
-        or exposed is None
+        exposed is None
         or not exposed.async_get_should_expose(ASSISTANT, entity_id)
     ):
-        return None
+        return ActionFailure("Configured script", "The script is not exposed to Assist.")
+    if state is None or state.domain != SCRIPT or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+        return ActionFailure(route.name, "The script is unavailable.", entity_id)
     registry_entry = er.async_get(hass).async_get(entity_id)
     if registry_entry is None or registry_entry.platform != SCRIPT:
-        return None
+        return ActionFailure(route.name, "The script is missing from the registry.", entity_id)
     # Core registers the blocking per-script service by unique ID. An entity ID
     # changed in the registry can have a different object ID.
     service = registry_entry.unique_id
     if service in _RESERVED_SERVICES or not hass.services.has_service(SCRIPT, service):
-        return None
+        return ActionFailure(route.name, "The configured script service is unavailable.", entity_id)
 
     portuguese = language.lower().replace("_", "-").split("-", 1)[0] == "pt"
     response = intent.IntentResponse(language)
@@ -198,12 +246,9 @@ async def async_execute_decision_route(
         await hass.services.async_call(SCRIPT, service, blocking=True, context=context)
     except Exception as err:
         LOGGER.warning("Decisions route script failed (%s)", type(err).__name__)
-        # The script could have already performed an action before failing.
-        response.async_set_error(
-            intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
-            "Não consegui confirmar a execução do script."
-            if portuguese
-            else "I couldn't confirm the script ran.",
+        return ActionFailure(
+            route.name, f"Script service failed ({type(err).__name__}).",
+            entity_id, may_have_run=True,
         )
     else:
         response.async_set_speech(

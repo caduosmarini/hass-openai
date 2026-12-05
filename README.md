@@ -24,7 +24,8 @@ O domínio `hass_openai` permite instalar a integração ao lado da oficial. As 
 Administradores podem abrir **OpenAI Personalizado** na barra lateral e escolher a conta e o agente de conversa ou relay que desejam editar. Para adicionar uma conta, agente ou relay, use **Configurações → Dispositivos e serviços**.
 
 - **Atalhos de conversa** edita hora local, temperatura e cenas. **Testar frase** verifica os atalhos locais e, se necessário, consulta o Decisions com a origem e o rascunho. A prévia não usa o histórico da conversa nem executa ações.
-- Em **Decisões com ações**, escreva a pergunta que o Decisions vai avaliar e cadastre as opções. Cada opção pode responder com um texto pronto, executar um script exposto ao Assist ou encaminhar à conversa normal. Por padrão, a classificação recebe a fala atual, o prompt renderizado do agente e as mensagens de texto da conversa. Desative **Incluir contexto da conversa** para enviar somente a fala atual como entrada da decisão. O Decisions recebe apenas as opções aplicáveis à origem. Scripts exigem **Controle de dispositivos**.
+- Em **Decisões com ações**, adicione uma pergunta para cada tipo de pedido, como *Aquecedores do quarto* ou *Luzes da sala*. Use **Cômodos de origem** ou **Dispositivos de origem** para limitar onde a pergunta aparece. A triagem escolhe uma pergunta elegível e a chamada seguinte avalia só as opções dela. Cada opção pode responder com um texto pronto, executar um script exposto ao Assist ou encaminhar à conversa normal. Scripts exigem **Controle de dispositivos**.
+- Os filtros de cada opção continuam valendo dentro da pergunta. Na escolha da ação, **Incluir contexto da conversa** envia as instruções renderizadas do agente e o histórico disponível junto com a fala atual. As configurações anteriores continuam em **Pergunta existente**.
 
 ### Configuração pelo HA-MCP
 

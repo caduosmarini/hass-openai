@@ -8,7 +8,7 @@ from homeassistant.components import ai_task
 
 from .const import DEFAULT_DECISIONS_MIN_CONFIDENCE, DEFAULT_DECISIONS_TRIAGE_CONFIDENCE
 from .conversation_shortcuts import ConversationShortcut
-from .decision_routes import DecisionRoute
+from .decision_routes import DecisionQuestion, DecisionRoute
 
 # Configured prompt questions must begin with a letter.
 SHORTCUT_QUESTION = "_hass_openai_shortcut"
@@ -30,7 +30,6 @@ _GROUPS = {
         "Mídia",
         "Control playback or adjust the volume of the media player linked to the request's origin.",
     ),
-    "custom": ("Decisões com ações", "Handle an explicitly configured custom request."),
 }
 
 type _Questions = Mapping[str, ai_task.EvaluationQuestion]
@@ -47,6 +46,7 @@ class RoutingResult:
     group_probability: float | None = None
     triage_choice: str | None = None
     triage_probability: float | None = None
+    triage_labels: dict[str, str] = field(default_factory=dict)
     calls: int = 0
     prompt_answers: _Answers = field(default_factory=dict)
 
@@ -118,8 +118,7 @@ async def async_route_request(
     shortcuts: Sequence[ConversationShortcut],
     evaluate: Callable[[str, _Questions], Awaitable[_Answers]],
     *,
-    custom: Sequence[DecisionRoute] = (),
-    custom_instructions: object = "",
+    custom: Sequence[DecisionQuestion] = (),
     custom_evidence: str | None = None,
     shortcut_instructions: str = "",
     shortcut_area: str | None = None,
@@ -144,10 +143,13 @@ async def async_route_request(
             direct[kind] = routes[0]
         else:
             criteria[kind] = f"{_GROUPS[kind][1]} Options: {_summarize_names([route.name for route in routes])}."
-    if custom:
-        criteria["custom"] = (
-            f"{_GROUPS['custom'][1]} {str(custom_instructions)[:240]} "
-            f"Options: {_summarize_names([route.name for route in custom])}."
+    custom_groups = {f"custom_{index}": question for index, question in enumerate(custom, 1)}
+    group_names = {kind: _GROUPS[kind][0] for kind in groups}
+    for key, question in custom_groups.items():
+        group_names[key] = question.name
+        criteria[key] = (
+            f"{question.name[:80]}. {question.instructions[:240]} "
+            f"Options: {_summarize_names([route.name for route in question.routes])}."
         )
     if not criteria:
         return RoutingResult()
@@ -186,7 +188,10 @@ async def async_route_request(
             "criteria": criteria | {FALLBACK_CHOICE: "Use the normal conversation agent."},
         },
     })
-    result = RoutingResult(calls=1, prompt_answers=answers)
+    result = RoutingResult(
+        calls=1, prompt_answers=answers,
+        triage_labels={**group_names, FALLBACK_CHOICE: "Conversa normal"},
+    )
     answer = answers.get(TRIAGE_QUESTION)
     group = None
     if isinstance(answer, ai_task.ChoiceAnswer) and (
@@ -194,7 +199,7 @@ async def async_route_request(
     ):
         group = answer.choice
         result.triage_choice = (
-            "Conversa normal" if group == FALLBACK_CHOICE else _GROUPS[group][0]
+            "Conversa normal" if group == FALLBACK_CHOICE else group_names[group]
         )
         probability = answer.probabilities.get(group)
         if probability is not None and 0 <= probability <= 1:
@@ -208,7 +213,7 @@ async def async_route_request(
             on_triage(result)
         return result
 
-    result.group = _GROUPS[group][0]
+    result.group = group_names[group]
     result.group_probability = result.triage_probability
     if on_triage:
         on_triage(result)
@@ -218,11 +223,11 @@ async def async_route_request(
         return result
 
     result.calls += 1
-    if group == "custom":
-        choices = {f"option_{index}": route for index, route in enumerate(custom, 1)}
+    if (question := custom_groups.get(group)) is not None:
+        choices = {f"option_{index}": route for index, route in enumerate(question.routes, 1)}
         detail = await evaluate(
-            text if custom_evidence is None else custom_evidence,
-            {ROUTE_QUESTION: route_question(custom_instructions, choices)},
+            custom_evidence if question.include_context and custom_evidence is not None else text,
+            {ROUTE_QUESTION: route_question(question.instructions, choices)},
         )
         answer = detail.get(ROUTE_QUESTION)
         if (
