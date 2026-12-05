@@ -19,6 +19,16 @@ Requer Home Assistant Core 2026.11.2 ou posterior.
 
 O domínio `hass_openai` permite instalar a integração ao lado da oficial. As entradas de configuração são independentes.
 
+## Painel OpenAI Personalizado
+
+Administradores podem abrir **OpenAI Personalizado** na barra lateral e escolher a conta e o agente de conversa ou relay que desejam editar. Para adicionar uma conta, agente ou relay, use **Configurações → Dispositivos e serviços**.
+
+- **Atalhos de conversa** edita hora local, temperatura e cenas. A prévia mostra quais atalhos correspondem à origem e à frase exata. As ações continuam no fluxo normal do Assist.
+- Em **Decisões com ações**, escreva a pergunta que o Decisions vai avaliar e cadastre as opções. Cada opção pode responder com um texto pronto, executar um script exposto ao Assist ou encaminhar à conversa normal. Por padrão, a classificação recebe a fala atual, o prompt renderizado do agente e as mensagens de texto da conversa. Desative **Incluir contexto da conversa** para enviar somente a fala atual como entrada da decisão. O Decisions recebe apenas as opções aplicáveis à origem. Scripts exigem **Controle de dispositivos**.
+- **Prompts** edita as instruções gerais e as regras por cômodo ou dispositivo.
+- **Inventário e tokens** ativa o inventário exposto ao Assist e estima os tokens das configurações em edição.
+- **Relay Realtime** reúne o endereço do relay, o dispositivo de origem e os ajustes de sessão, como modelo, voz e transcrição. A troca da chave fica na tela **Reconfigurar** do relay.
+
 ## URL da API e Ultrafast
 
 - **URL base da API**. Deixe em branco para usar `https://api.openai.com/v1`. Para um serviço compatível, informe a URL base completa (por exemplo, `https://api.exemplo.com/v1`) e a chave desse serviço. Para editar a URL de uma conta já criada, abra **Reconfigurar** na entrada da integração.

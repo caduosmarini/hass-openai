@@ -1,0 +1,625 @@
+"""Admin-only editing and local previews for the Hass OpenAI panel."""
+
+import json
+from collections import defaultdict, deque
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import partial
+from hmac import digest
+from itertools import chain
+from secrets import token_bytes
+from typing import Any
+
+import probatio
+from homeassistant.auth.permissions.const import POLICY_READ
+from homeassistant.components import conversation, websocket_api
+from homeassistant.components.input_select.const import DOMAIN as INPUT_SELECT
+from homeassistant.components.select.const import ATTR_OPTIONS
+from homeassistant.components.sensor import DOMAIN as SENSOR
+from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.const import (
+    ATTR_DEVICE_CLASS,
+    CONF_ACTION,
+    CONF_DEVICE_ID,
+    CONF_ENTITY_ID,
+    CONF_LLM_HASS_API,
+    CONF_NAME,
+    CONF_OPTIONS,
+    CONF_PROMPT,
+)
+from homeassistant.core import Context, HomeAssistant, callback
+from homeassistant.exceptions import TemplateError
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import llm, template
+
+from .assist_snapshot import async_assist_snapshot
+from .const import (
+    CONF_AREA_INSTRUCTIONS,
+    CONF_CHAT_MODEL,
+    CONF_CONVERSATION_DECISIONS,
+    CONF_CONVERSATION_ROUTES,
+    CONF_CONVERSATION_SHORTCUTS,
+    CONF_DECISION_CHOICES,
+    CONF_DECISION_QUESTIONS,
+    CONF_DECISIONS_ENABLED,
+    CONF_DEVICE_INSTRUCTIONS,
+    CONF_ORIGIN_RULES,
+    CONF_ORIGIN_TARGET,
+    CONF_ORIGIN_TEXT,
+    CONF_PRELOAD_ASSIST_ENTITIES,
+    CONF_REASONING_EFFORT,
+    CONF_RELAY_NOISE_REDUCTION,
+    CONF_RELAY_SESSION_OPTIONS,
+    CONF_RELAY_SPEED,
+    CONF_RELAY_TRANSCRIPTION_KEYWORDS,
+    CONF_RELAY_TRANSCRIPTION_LANGUAGE,
+    CONF_RELAY_TRANSCRIPTION_MODEL,
+    CONF_RELAY_VOICE,
+    CONF_SCENE_SHORTCUTS,
+    CONF_SHORTCUT_LOCAL_TIME,
+    CONF_SHORTCUT_OPTION,
+    CONF_SHORTCUT_SENTENCES,
+    CONF_SHORTCUT_SOURCE_AREAS,
+    CONF_SHORTCUT_SOURCE_DEVICES,
+    CONF_SHORTCUTS_ENABLED,
+    CONF_TEMPERATURE_SHORTCUTS,
+    CONF_VERBOSITY,
+    DOMAIN,
+    REALTIME_RELAY_INHERIT,
+    REALTIME_RELAY_NOISE_MODES,
+    REALTIME_RELAY_PATH,
+    REALTIME_RELAY_REASONING_LEVELS,
+    REALTIME_RELAY_SUBENTRY_TYPE,
+    REALTIME_RELAY_TRANSCRIPTION_MODELS,
+    REALTIME_RELAY_VERBOSITY_INSTRUCTIONS,
+    REALTIME_RELAY_VOICES,
+    REALTIME_TTS_MAX_SPEED,
+)
+from .conversation_shortcuts import (
+    ConversationShortcut,
+    async_eligible_shortcuts,
+    conversation_shortcuts,
+    exact_shortcuts,
+    matches_local_time,
+)
+from .decision_routes import decision_routes
+from .decisions import conversation_questions
+from .instructions import async_conversation_instructions, async_origin_instructions
+from .realtime_settings import is_realtime_model, realtime_transcription_language
+from .relay_context import (
+    DATA_ECHO_CONTEXT_ESTIMATES,
+    async_relay_context,
+    estimate_text_tokens,
+)
+
+_REVISION_KEY = token_bytes(32)
+_DEVICE_CONTROL = "device_control"
+_SCRIPT = "script"
+_TEXT = probatio.Schema(str)
+_OPTIONAL_TEXT = probatio.Schema(probatio.Any(None, str))
+_BOOL = probatio.Schema(bool)
+_IDS = probatio.Schema([str])
+
+
+@dataclass(frozen=True)
+class _Rows:
+    """Public fields and identity of a setting's repeatable rows."""
+
+    fields: dict[str, Any]
+    identity: tuple[str, ...]
+    required: tuple[str, ...] = ()
+
+
+def _relay_model(value: Any) -> str:
+    model = _TEXT(value).strip()
+    if model != REALTIME_RELAY_INHERIT and not is_realtime_model(model):
+        raise ValueError("Choose a Realtime model.")
+    return model
+
+
+def _transcription_language(value: Any) -> str | None:
+    locale = _OPTIONAL_TEXT(value)
+    if locale and not realtime_transcription_language(locale):
+        raise ValueError("Use a language code such as pt-BR or en.")
+    return locale or None
+
+
+def _speed(value: Any) -> float | None:
+    if value is None:
+        return None
+    if type(value) not in (int, float) or not 0.25 <= value <= REALTIME_TTS_MAX_SPEED:
+        raise ValueError(f"Set speed between 0.25 and {REALTIME_TTS_MAX_SPEED}.")
+    return float(value)
+
+
+def _relay_option(choices: tuple[str, ...]) -> probatio.Schema:
+    return probatio.Schema(probatio.In((REALTIME_RELAY_INHERIT, *choices)))
+
+
+_ORIGIN = {
+    CONF_ORIGIN_RULES: _Rows(
+        {CONF_ORIGIN_TARGET: _TEXT, CONF_ORIGIN_TEXT: _TEXT},
+        (CONF_ORIGIN_TARGET,),
+        (CONF_ORIGIN_TARGET, CONF_ORIGIN_TEXT),
+    )
+}
+_COMMON_FIELDS = {
+    CONF_PROMPT: _TEXT,
+    CONF_PRELOAD_ASSIST_ENTITIES: _BOOL,
+    CONF_AREA_INSTRUCTIONS: _ORIGIN,
+    CONF_DEVICE_INSTRUCTIONS: _ORIGIN,
+}
+_SHORTCUT_FIELDS = {
+    CONF_NAME: _TEXT,
+    CONF_ENTITY_ID: _TEXT,
+    CONF_ORIGIN_TEXT: _TEXT,
+    CONF_SHORTCUT_SENTENCES: _TEXT,
+    CONF_SHORTCUT_SOURCE_AREAS: _IDS,
+    CONF_SHORTCUT_SOURCE_DEVICES: _IDS,
+}
+_REQUIRED_SHORTCUT_FIELDS = (CONF_NAME, CONF_ENTITY_ID, CONF_ORIGIN_TEXT)
+_SHORTCUT_IDENTITY = (CONF_NAME, CONF_ENTITY_ID)
+_PROFILE_FIELDS = {
+    conversation.DOMAIN: {
+        **_COMMON_FIELDS,
+        _DEVICE_CONTROL: _BOOL,
+        CONF_CONVERSATION_DECISIONS: {
+            CONF_DECISIONS_ENABLED: _BOOL,
+            CONF_DECISION_QUESTIONS: _Rows(
+                {
+                    CONF_NAME: _TEXT,
+                    CONF_ORIGIN_TEXT: _TEXT,
+                    CONF_DECISION_CHOICES: _TEXT,
+                },
+                (CONF_NAME,),
+                (CONF_NAME, CONF_ORIGIN_TEXT),
+            ),
+        },
+        CONF_CONVERSATION_SHORTCUTS: {
+            CONF_SHORTCUTS_ENABLED: _BOOL,
+            CONF_SHORTCUT_LOCAL_TIME: _BOOL,
+            CONF_TEMPERATURE_SHORTCUTS: _Rows(
+                _SHORTCUT_FIELDS, _SHORTCUT_IDENTITY, _REQUIRED_SHORTCUT_FIELDS
+            ),
+            CONF_SCENE_SHORTCUTS: _Rows(
+                {**_SHORTCUT_FIELDS, CONF_SHORTCUT_OPTION: _TEXT},
+                (*_SHORTCUT_IDENTITY, CONF_SHORTCUT_OPTION),
+                (*_REQUIRED_SHORTCUT_FIELDS, CONF_SHORTCUT_OPTION),
+            ),
+        },
+        CONF_CONVERSATION_ROUTES: {
+            CONF_DECISIONS_ENABLED: _BOOL,
+            CONF_ORIGIN_TEXT: _TEXT,
+            "include_context": _BOOL,
+            CONF_OPTIONS: _Rows(
+                {
+                    CONF_NAME: _TEXT,
+                    CONF_ORIGIN_TEXT: _TEXT,
+                    CONF_ACTION: probatio.Schema(probatio.In((_SCRIPT, "reply", "llm"))),
+                    CONF_ENTITY_ID: _OPTIONAL_TEXT,
+                    "reply": _OPTIONAL_TEXT,
+                    CONF_SHORTCUT_SOURCE_AREAS: _IDS,
+                    CONF_SHORTCUT_SOURCE_DEVICES: _IDS,
+                },
+                (CONF_NAME,),
+                (CONF_NAME, CONF_ORIGIN_TEXT, CONF_ACTION),
+            ),
+        },
+    },
+    REALTIME_RELAY_SUBENTRY_TYPE: {
+        **_COMMON_FIELDS,
+        CONF_DEVICE_ID: _OPTIONAL_TEXT,
+        CONF_VERBOSITY: probatio.Schema(
+            probatio.In(tuple(REALTIME_RELAY_VERBOSITY_INSTRUCTIONS))
+        ),
+        CONF_RELAY_SESSION_OPTIONS: {
+            CONF_CHAT_MODEL: _relay_model,
+            CONF_RELAY_VOICE: _relay_option(REALTIME_RELAY_VOICES),
+            CONF_RELAY_SPEED: _speed,
+            CONF_REASONING_EFFORT: _relay_option(REALTIME_RELAY_REASONING_LEVELS),
+            CONF_RELAY_NOISE_REDUCTION: _relay_option(REALTIME_RELAY_NOISE_MODES),
+            CONF_RELAY_TRANSCRIPTION_MODEL: _relay_option(
+                REALTIME_RELAY_TRANSCRIPTION_MODELS
+            ),
+            CONF_RELAY_TRANSCRIPTION_LANGUAGE: _transcription_language,
+            CONF_RELAY_TRANSCRIPTION_KEYWORDS: _OPTIONAL_TEXT,
+        },
+    },
+}
+
+
+def _public_fields(
+    saved: Mapping[str, Any], fields: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Expose only the explicitly editable, typed fields."""
+    public = {}
+    for key in saved.keys() & fields.keys():
+        value, field = saved[key], fields[key]
+        if isinstance(field, _Rows):
+            if isinstance(value, (list, tuple)):
+                public[key] = [
+                    _public_fields(row, field.fields)
+                    for row in value
+                    if isinstance(row, Mapping)
+                ]
+        elif isinstance(field, dict):
+            if isinstance(value, Mapping):
+                public[key] = _public_fields(value, field)
+        else:
+            try:
+                public[key] = field(value)
+            except (probatio.Invalid, ValueError):
+                continue
+    return public
+
+
+def _merge_rows(old: Any, updated: Any, field: _Rows) -> list[dict[str, Any]]:
+    """Keep undisplayed fields on surviving rows when their public fields change."""
+    if not isinstance(updated, list):
+        raise ValueError("Expected a list of rows.")
+    matching_rows = defaultdict(deque)
+    if isinstance(old, (list, tuple)):
+        for row in old:
+            if isinstance(row, Mapping):
+                identity = tuple(row.get(key) for key in field.identity)
+                if all(isinstance(value, str) for value in identity):
+                    matching_rows[identity].append(row)
+    rows = []
+    for row in updated:
+        if not isinstance(row, dict) or not all(
+            isinstance(row.get(key), str) and row[key].strip() for key in field.required
+        ):
+            raise ValueError("Fill in all required fields in each row.")
+        identity = tuple(row[key] for key in field.identity)
+        old_rows = matching_rows.get(identity)
+        saved_row = dict(old_rows.popleft()) if old_rows else {}
+        # Each edited row is a full replacement of its editable fields.
+        remaining = {
+            key: val for key, val in saved_row.items() if key not in field.fields
+        }
+        rows.append(_merge_fields(remaining, row, field.fields))
+    return rows
+
+
+def _merge_fields(
+    saved: Mapping[str, Any], patch: dict[str, Any], fields: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Apply a patch while keeping options owned by other configuration surfaces."""
+    merged = dict(saved)
+    if patch.keys() - fields.keys():
+        raise ValueError("Some settings are not editable from this panel.")
+    for key, value in patch.items():
+        field = fields[key]
+        if isinstance(field, _Rows):
+            merged[key] = _merge_rows(saved.get(key), value, field)
+        elif isinstance(field, dict):
+            if not isinstance(value, dict):
+                raise ValueError("Expected a settings section.")
+            old = saved.get(key)
+            merged[key] = _merge_fields(
+                old if isinstance(old, Mapping) else {}, value, field
+            )
+        elif (validated := field(value)) is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = validated
+    return merged
+
+
+def _llm_apis(settings: Mapping[str, Any]) -> list[str]:
+    apis = settings.get(CONF_LLM_HASS_API)
+    return [apis] if isinstance(apis, str) else list(apis or ())
+
+
+@callback
+def _async_merge_settings(
+    hass: HomeAssistant, subentry: ConfigSubentry, patch: dict[str, Any]
+) -> dict[str, Any]:
+    fields = _PROFILE_FIELDS[subentry.subentry_type]
+    settings = _merge_fields(subentry.data, patch, fields)
+    if _DEVICE_CONTROL in patch:
+        enabled = settings.pop(_DEVICE_CONTROL)
+        existing = _llm_apis(subentry.data)
+        apis = [api for api in existing if api != llm.LLM_API_ASSIST]
+        if enabled and llm.LLM_API_ASSIST not in existing:
+            settings[CONF_LLM_HASS_API] = [*apis, llm.LLM_API_ASSIST]
+        elif not enabled and llm.LLM_API_ASSIST in existing:
+            if apis:
+                settings[CONF_LLM_HASS_API] = apis
+            else:
+                settings.pop(CONF_LLM_HASS_API, None)
+
+    if CONF_PROMPT in patch and (prompt := settings.get(CONF_PROMPT)):
+        try:
+            template.Template(prompt, hass).ensure_valid()
+        except TemplateError as err:
+            raise ValueError("The instructions contain an invalid template.") from err
+    if CONF_CONVERSATION_DECISIONS in patch and (
+        decisions := settings[CONF_CONVERSATION_DECISIONS]
+    ).get(CONF_DECISIONS_ENABLED):
+        conversation_questions(decisions.get(CONF_DECISION_QUESTIONS, []))
+    if CONF_CONVERSATION_SHORTCUTS in patch and (
+        shortcuts := settings[CONF_CONVERSATION_SHORTCUTS]
+    ).get(CONF_SHORTCUTS_ENABLED):
+        conversation_shortcuts(shortcuts)
+    if CONF_CONVERSATION_ROUTES in patch and (
+        routes := settings[CONF_CONVERSATION_ROUTES]
+    ).get(CONF_DECISIONS_ENABLED):
+        decision_routes(routes)
+    return settings
+
+
+def _revision(subentry: ConfigSubentry) -> str:
+    # An opaque revision covers all stored fields without exposing hidden values.
+    data = json.dumps(
+        (subentry.title, dict(subentry.data)),
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return digest(_REVISION_KEY, data, "sha256").hex()
+
+
+def _serialize_subentry(entry: ConfigEntry, subentry: ConfigSubentry) -> dict[str, Any]:
+    subentry_type = subentry.subentry_type
+    settings = _public_fields(subentry.data, _PROFILE_FIELDS[subentry_type])
+    result = {
+        "id": subentry.subentry_id,
+        "title": subentry.title,
+        "type": subentry_type,
+        "settings": settings,
+        "revision": _revision(subentry),
+    }
+    if subentry_type == REALTIME_RELAY_SUBENTRY_TYPE:
+        result["relay_path"] = (
+            f"{REALTIME_RELAY_PATH}/{entry.entry_id}/{subentry.subentry_id}"
+        )
+    else:
+        settings[_DEVICE_CONTROL] = llm.LLM_API_ASSIST in _llm_apis(subentry.data)
+    return result
+
+
+@callback
+def _async_get_profile(
+    hass: HomeAssistant, msg: dict[str, Any]
+) -> tuple[ConfigEntry, ConfigSubentry] | None:
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN:
+        return None
+    subentry = entry.subentries.get(msg["subentry_id"])
+    if subentry is None or subentry.subentry_type not in _PROFILE_FIELDS:
+        return None
+    return entry, subentry
+
+
+def _named(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(rows, key=lambda row: (row["name"].casefold(), row["id"]))
+
+
+@callback
+def _async_panel_indexes(hass: HomeAssistant) -> dict[str, Any]:
+    registry = dr.async_get(hass)
+    devices = _named(
+        [
+            {
+                "id": device.id,
+                "name": device.name_by_user or device.name or device.id,
+                "area_id": dr.async_get_effective_area_id(hass, device),
+            }
+            for device in chain(registry.devices, registry.child_devices)
+        ]
+    )
+    areas = _named(
+        [
+            {"id": area.id, "name": area.name}
+            for area in ar.async_get(hass).async_list_areas()
+        ]
+    )
+    entities: list[dict[str, Any]] = []
+    for state in hass.states.async_all((SENSOR, INPUT_SELECT, _SCRIPT)):
+        entity = {"id": state.entity_id, "name": state.name, "domain": state.domain}
+        if state.domain == INPUT_SELECT:
+            options = state.attributes.get(ATTR_OPTIONS, ())
+            entity["options"] = (
+                [option for option in options if isinstance(option, str)]
+                if isinstance(options, (list, tuple))
+                else []
+            )
+        elif (
+            state.domain == SENSOR
+            and state.attributes.get(ATTR_DEVICE_CLASS) != SensorDeviceClass.TEMPERATURE
+        ):
+            continue
+        entities.append(entity)
+    return {"areas": areas, "devices": devices, "entities": _named(entities)}
+
+
+@callback
+@websocket_api.websocket_command({probatio.Required("type"): "hass_openai/panel/get"})
+@websocket_api.require_admin
+def _async_get(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    entries = []
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        subentries = [
+            _serialize_subentry(entry, subentry)
+            for subentry in entry.subentries.values()
+            if subentry.subentry_type in _PROFILE_FIELDS
+        ]
+        if subentries:
+            entries.append(
+                {"id": entry.entry_id, "title": entry.title, "subentries": subentries}
+            )
+    connection.send_result(
+        msg["id"], {"entries": entries, **_async_panel_indexes(hass)}
+    )
+
+
+_PROFILE_REQUEST = {
+    probatio.Required("entry_id"): str,
+    probatio.Required("subentry_id"): str,
+    probatio.Required("settings"): dict,
+}
+
+
+@callback
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): "hass_openai/panel/save",
+        probatio.Required("revision"): str,
+        **_PROFILE_REQUEST,
+    }
+)
+@websocket_api.require_admin
+def _async_save(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    if (profile := _async_get_profile(hass, msg)) is None:
+        connection.send_error(msg["id"], "not_found", "Profile not found.")
+        return
+    entry, subentry = profile
+    if msg["revision"] != _revision(subentry):
+        connection.send_error(msg["id"], "conflict", "The profile has changed.")
+        return
+    try:
+        settings = _async_merge_settings(hass, subentry, msg["settings"])
+    except probatio.Invalid:
+        connection.send_error(msg["id"], "invalid_settings", "Invalid setting value.")
+        return
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_settings", str(err))
+        return
+    hass.config_entries.async_update_subentry(entry, subentry, data=settings)
+    connection.send_result(msg["id"], _serialize_subentry(entry, subentry))
+
+
+def _shortcut_display(route: ConversationShortcut) -> dict[str, Any]:
+    return {
+        "name": route.name,
+        "kind": route.kind,
+        "entity_id": route.entity_id,
+        "option": route.option,
+    }
+
+
+@callback
+def _async_conversation_preview(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    options: dict[str, Any],
+    device_id: str | None,
+    text: str | None,
+) -> dict[str, Any]:
+    user = connection.user
+    context = llm.LLMContext(
+        platform=DOMAIN,
+        context=Context(user_id=user.id),
+        language=hass.config.language,
+        assistant=conversation.DOMAIN,
+        device_id=device_id,
+    )
+    prompt = options.get(CONF_PROMPT)
+    try:
+        instructions = async_conversation_instructions(
+            hass, prompt, llm_context=context, user_name=user.name
+        )
+    except TemplateError:
+        instructions = async_conversation_instructions(
+            hass, None, llm_context=context, user_name=user.name
+        )
+    origin = async_origin_instructions(hass, options, device_id)
+    instructions = "\n\n".join(filter(None, (instructions, origin)))
+    inventory = (
+        async_assist_snapshot(
+            hass,
+            for_conversation=True,
+            can_read=partial(user.permissions.check_entity, key=POLICY_READ),
+        )
+        if options.get(CONF_PRELOAD_ASSIST_ENTITIES)
+        else ""
+    )
+    shortcuts = options.get(CONF_CONVERSATION_SHORTCUTS, {})
+    routes = async_eligible_shortcuts(hass, shortcuts, device_id, _llm_apis(options))
+    return {
+        "instruction_tokens": estimate_text_tokens(instructions),
+        "assist_tokens": estimate_text_tokens(inventory),
+        "eligible_shortcuts": [_shortcut_display(route) for route in routes],
+        "exact_shortcuts": [
+            _shortcut_display(route) for route in exact_shortcuts(routes, text or "")
+        ],
+        "local_time_match": matches_local_time(shortcuts, text or ""),
+    }
+
+
+@callback
+def _async_relay_preview(
+    hass: HomeAssistant, options: dict[str, Any], subentry_id: str
+) -> dict[str, Any]:
+    context = async_relay_context(hass, options)
+    result = {
+        "instruction_tokens": estimate_text_tokens(context.instructions),
+        "assist_tokens": estimate_text_tokens(context.assist_inventory),
+        "eligible_shortcuts": [],
+        "exact_shortcuts": [],
+    }
+    if (
+        echo := hass.data.get(DATA_ECHO_CONTEXT_ESTIMATES, {}).get(subentry_id)
+    ) is not None:
+        result["echo_prompt_tokens"] = echo.instructions
+        result["echo_tool_tokens"] = echo.tools
+    return result
+
+
+@callback
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): "hass_openai/panel/preview",
+        probatio.Optional("device_id"): probatio.Any(None, str),
+        probatio.Optional("text"): str,
+        **_PROFILE_REQUEST,
+    }
+)
+@websocket_api.require_admin
+def _async_preview(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    if (profile := _async_get_profile(hass, msg)) is None:
+        connection.send_error(msg["id"], "not_found", "Profile not found.")
+        return
+    _, subentry = profile
+    try:
+        settings = _async_merge_settings(hass, subentry, msg["settings"])
+        device_id = msg.get("device_id", settings.get(CONF_DEVICE_ID))
+        if subentry.subentry_type == REALTIME_RELAY_SUBENTRY_TYPE:
+            settings[CONF_DEVICE_ID] = device_id
+            result = _async_relay_preview(hass, settings, subentry.subentry_id)
+        else:
+            result = _async_conversation_preview(
+                hass, connection, settings, device_id, msg.get("text")
+            )
+    except probatio.Invalid:
+        connection.send_error(msg["id"], "invalid_settings", "Invalid setting value.")
+        return
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_settings", str(err))
+        return
+    result["startup_tokens"] = sum(
+        result.get(key, 0)
+        for key in (
+            "instruction_tokens",
+            "assist_tokens",
+            "echo_prompt_tokens",
+            "echo_tool_tokens",
+        )
+    )
+    connection.send_result(msg["id"], result)
+
+
+@callback
+def async_register_panel_api(hass: HomeAssistant) -> None:
+    """Register the custom panel's admin-only commands."""
+    websocket_api.async_register_command(hass, _async_get)
+    websocket_api.async_register_command(hass, _async_save)
+    websocket_api.async_register_command(hass, _async_preview)

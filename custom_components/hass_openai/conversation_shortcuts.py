@@ -28,7 +28,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, State, callback, valid_entity_id
-from homeassistant.helpers import intent
+from homeassistant.helpers import intent, llm
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -229,6 +229,46 @@ def async_shortcuts_for_origin(
     )
 
 
+@callback
+def async_eligible_shortcuts(
+    hass: HomeAssistant,
+    settings: Mapping[str, object],
+    device_id: str | None,
+    llm_apis: str | Sequence[str] | None,
+) -> tuple[ConversationShortcut, ...]:
+    """Return the same eligible routes for execution and configuration preview."""
+    if not settings.get(CONF_SHORTCUTS_ENABLED, False):
+        return ()
+    routes = async_shortcuts_for_origin(hass, conversation_shortcuts(settings), device_id)
+    selected_apis = [llm_apis] if isinstance(llm_apis, str) else llm_apis or []
+    if llm.LLM_API_ASSIST not in selected_apis:
+        return tuple(route for route in routes if route.kind != "scene")
+    return routes
+
+
+def exact_shortcuts(
+    routes: Sequence[ConversationShortcut], text: str
+) -> tuple[ConversationShortcut, ...]:
+    """Find whole-utterance matches without reading target states or running actions."""
+    normalized = _normalize_sentence(text)
+    if not normalized:
+        return ()
+    return tuple(
+        route
+        for route in routes
+        if any(_normalize_sentence(sentence) == normalized for sentence in route.sentences)
+    )
+
+
+def matches_local_time(settings: Mapping[str, object], text: str) -> bool:
+    """Return whether the built-in clock shortcut matches without reading the clock."""
+    return bool(
+        settings.get(CONF_SHORTCUTS_ENABLED, False)
+        and settings.get(CONF_SHORTCUT_LOCAL_TIME, True)
+        and _normalize_sentence(text) in _TIME_SENTENCES
+    )
+
+
 def _response_language(hass: HomeAssistant, user_input: ConversationInput) -> str:
     """Use the input language or the configured language if unspecified."""
     return hass.config.language if user_input.language == "*" else user_input.language
@@ -381,14 +421,8 @@ async def async_local_shortcut(
     text = _normalize_sentence(user_input.text)
     if not text:
         return False, None
-    matches = [
-        route
-        for route in routes
-        if any(_normalize_sentence(sentence) == text for sentence in route.sentences)
-    ]
-    local_time = (
-        settings.get(CONF_SHORTCUT_LOCAL_TIME, True) and text in _TIME_SENTENCES
-    )
+    matches = exact_shortcuts(routes, user_input.text)
+    local_time = matches_local_time(settings, text)
     match_count = len(matches) + bool(local_time)
     if match_count != 1:
         return bool(match_count), None

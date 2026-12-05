@@ -4,11 +4,14 @@ Adapted for the Hass OpenAI custom integration.
 """
 
 from collections.abc import Mapping
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 import openai
 
+from homeassistant.components import frontend, panel_custom
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import CONF_API_KEY, Platform
 from homeassistant.core import HomeAssistant
@@ -43,6 +46,8 @@ from .realtime_relay import RealtimeRelayView
 
 PLATFORMS = (Platform.AI_TASK, Platform.CONVERSATION, Platform.STT, Platform.TTS)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+PANEL_PATH = "hass-openai"
+PANEL_MODULE_URL = f"/{DOMAIN}/panel.js"
 
 type OpenAIConfigEntry = ConfigEntry[openai.AsyncClient]
 
@@ -65,6 +70,30 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up OpenAI Conversation."""
     await async_migrate_integration(hass)
     hass.http.register_view(RealtimeRelayView(hass))
+
+    if frontend.DOMAIN in hass.config.components:
+        from .panel_api import async_register_panel_api  # noqa: PLC0415
+
+        async_register_panel_api(hass)
+        await hass.http.async_register_static_paths(
+            [
+                StaticPathConfig(
+                    PANEL_MODULE_URL,
+                    str(Path(__file__).parent / "frontend" / "panel.js"),
+                    cache_headers=False,
+                )
+            ]
+        )
+        await panel_custom.async_register_panel(
+            hass,
+            frontend_url_path=PANEL_PATH,
+            webcomponent_name="hass-openai-panel",
+            sidebar_title="OpenAI Personalizado",
+            sidebar_icon="mdi:robot-outline",
+            module_url=PANEL_MODULE_URL,
+            require_admin=True,
+            config_panel_domain=DOMAIN,
+        )
 
     return True
 

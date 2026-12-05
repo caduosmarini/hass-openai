@@ -73,6 +73,7 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_CODE_INTERPRETER,
     CONF_CONVERSATION_DECISIONS,
+    CONF_CONVERSATION_ROUTES,
     CONF_CONVERSATION_SHORTCUTS,
     CONF_DECISION_CHOICES,
     CONF_DECISION_QUESTIONS,
@@ -965,6 +966,8 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                 errors[CONF_CHAT_MODEL] = "model_not_supported"
 
             if not errors and not recalculate and user_input[CONF_RECOMMENDED]:
+                if is_conversation and CONF_CONVERSATION_ROUTES in options:
+                    user_input[CONF_CONVERSATION_ROUTES] = options[CONF_CONVERSATION_ROUTES]
                 if self._is_new:
                     return self.async_create_entry(
                         title=user_input.pop(CONF_NAME),

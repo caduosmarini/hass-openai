@@ -3,6 +3,7 @@
   "name": "OpenAI Personalizado",
   "after_dependencies": [
     "assist_pipeline",
+    "frontend",
     "intent"
   ],
   "categories": [
@@ -24,5 +25,5 @@
   "requirements": [
     "openai[realtime]==3.26.0"
   ],
-  "version": "0.12.0"
+  "version": "0.13.0"
 }
