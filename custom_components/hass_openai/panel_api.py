@@ -14,6 +14,7 @@ from typing import Any
 import probatio
 from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import ai_task, conversation, websocket_api
+from homeassistant.components.homeassistant.const import DATA_EXPOSED_ENTITIES
 from homeassistant.components.input_select.const import DOMAIN as INPUT_SELECT
 from homeassistant.components.media_player.const import DOMAIN as MEDIA_PLAYER
 from homeassistant.components.select.const import ATTR_OPTIONS
@@ -90,6 +91,7 @@ from .conversation_shortcuts import (
     conversation_shortcuts,
     exact_shortcuts,
     matches_local_time,
+    supports_music_shortcuts,
 )
 from .conversation_history import (
     CONF_HISTORY_LIMIT,
@@ -426,6 +428,9 @@ def _named(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 @callback
 def _async_panel_indexes(hass: HomeAssistant) -> dict[str, Any]:
     registry = dr.async_get(hass)
+    mobile_entries = {
+        entry.entry_id for entry in hass.config_entries.async_entries("mobile_app")
+    }
     entity_ids = defaultdict(list)
     for entity in er.async_get(hass).entities.values():
         if entity.device_id and not entity.disabled_by and entity.domain in (
@@ -440,6 +445,13 @@ def _async_panel_indexes(hass: HomeAssistant) -> dict[str, Any]:
                 "name": device.name_by_user or device.name or device.id,
                 "area_id": dr.async_get_effective_area_id(hass, device),
                 "entity_id": min(entity_ids.get(device.id, ()), default=None),
+                "voice_source": bool(
+                    mobile_entries.intersection(device.config_entries)
+                    or any(
+                        entity_id.startswith("assist_satellite.")
+                        for entity_id in entity_ids.get(device.id, ())
+                    )
+                ),
             }
             for device in chain(registry.devices, registry.child_devices)
         ]
@@ -451,8 +463,18 @@ def _async_panel_indexes(hass: HomeAssistant) -> dict[str, Any]:
         ]
     )
     entities: list[dict[str, Any]] = []
+    exposed = hass.data.get(DATA_EXPOSED_ENTITIES)
     for state in hass.states.async_all((SENSOR, INPUT_SELECT, MEDIA_PLAYER, _SCRIPT)):
-        entity = {"id": state.entity_id, "name": state.name, "domain": state.domain}
+        entity = {
+            "id": state.entity_id,
+            "name": state.name,
+            "domain": state.domain,
+            "eligible": (
+                exposed is not None
+                and exposed.async_get_should_expose(conversation.DOMAIN, state.entity_id)
+                and (state.domain != MEDIA_PLAYER or supports_music_shortcuts(state))
+            ),
+        }
         if state.domain == INPUT_SELECT:
             options = state.attributes.get(ATTR_OPTIONS, ())
             entity["options"] = (

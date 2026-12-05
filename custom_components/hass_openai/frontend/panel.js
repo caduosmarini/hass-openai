@@ -633,7 +633,9 @@ function deviceSearch(value, choices, change, {placeholder, clearLabel, allowEmp
   const options = el("div", {id, role: "listbox", "aria-label": "Dispositivos"});
   const empty = el("div", {class: "device-no-results", role: "status", hidden: true},
     "Nenhum dispositivo encontrado.");
-  list.append(options, empty);
+  const hint = el("div", {class: "device-no-results", hidden: true},
+    "Dispositivos de voz sugeridos. Digite para buscar em todos.");
+  list.append(hint, options, empty);
   const control = el("div", {class: "device-search"}, input, list);
   const clearing = ["", clearLabel];
   let selected = value ?? "";
@@ -675,10 +677,19 @@ function deviceSearch(value, choices, change, {placeholder, clearLabel, allowEmp
     }
   };
   const open = (query = "") => {
-    indexed ??= choices.map((choice) => ({choice, searchable: searchText(choice.join(" "))}));
-    const terms = searchText(query).trim().split(/\s+/);
-    matches = indexed.filter(({searchable}) => terms.every((term) => searchable.includes(term)))
-      .map(({choice}) => choice);
+    const normalized = searchText(query).trim();
+    const preferred = !normalized && choices.some(([, , voice]) => voice);
+    if (normalized) {
+      indexed ??= choices.map((choice) => ({
+        choice, searchable: searchText(choice.slice(0, 2).join(" ")),
+      }));
+      const terms = normalized.split(/\s+/);
+      matches = indexed.filter(({searchable}) => terms.every((term) => searchable.includes(term)))
+        .map(({choice}) => choice);
+    } else {
+      matches = preferred ? choices.filter(([key, , voice]) => voice || key === selected) : [...choices];
+    }
+    hint.hidden = !preferred || matches.length === choices.length;
     if (!query && allowEmpty && selected) matches.unshift(clearing);
     options.replaceChildren(...matches.map(([, label], index) =>
       el("div", {id: id + "-" + index, class: "device-option", role: "option",
@@ -779,7 +790,9 @@ function namedChoices(items, byArea) {
   return items.map((item) => {
     const area = byArea?.get(item.area_id);
     const name = item.name === item.id ? null : item.name;
-    return [item.id, [name, area, item.entity_id, item.id].filter(Boolean).join(" · ")];
+    const note = item.eligible === false ? "vínculo fora do filtro" : null;
+    return [item.id, [name, area, item.entity_id, item.id, note].filter(Boolean).join(" · "),
+      item.voice_source];
   }).sort((left, right) => left[1].localeCompare(right[1], "pt-BR"));
 }
 
@@ -1095,8 +1108,14 @@ class HassOpenAIPanel extends HTMLElement {
     return container;
   }
 
+  _targetChoices(domain, current) {
+    return namedChoices(this._entities.filter((item) =>
+      (item.domain ?? item.id.split(".", 1)[0]) === domain
+      && (item.eligible !== false || item.id === current)),
+    );
+  }
+
   _shortcutRow(row, change, scene) {
-    const entities = this._entities.filter((item) => item.id.startsWith(scene ? "input_select." : "sensor."));
     const entity = this._entities.find((item) => item.id === row.entity_id);
     const option = scene ? el("div") : null;
     const updateOption = (choices, value) => {
@@ -1106,11 +1125,11 @@ class HassOpenAIPanel extends HTMLElement {
     };
     if (scene) updateOption(entity?.options, row.option);
     const destination = pick(scene ? "Auxiliar de seleção" : "Sensor de temperatura", row.entity_id,
-      namedChoices(entities), (id) => {
+      this._targetChoices(scene ? "input_select" : "sensor", row.entity_id), (id) => {
         change("entity_id", id);
         if (scene) {
           change("option", "");
-          updateOption(entities.find((item) => item.id === id)?.options, "");
+          updateOption(this._entities.find((item) => item.id === id)?.options, "");
         }
       });
     return el("div", {class: "grid"},
@@ -1146,13 +1165,13 @@ class HassOpenAIPanel extends HTMLElement {
         this._rows(key, "scene_shortcuts", {title: "Atalho de cena", fields: {}},
           (row, change) => this._shortcutRow(row, change, true), "Adicionar atalho de cena")),
       this._section("Controles de música",
-        "Vincule um player exposto ao Assist ao dispositivo que ouve o pedido. Com Controle de dispositivos ativo, diga “para”, “próxima música”, “música anterior”, “pausa” ou “retoma a música”.",
+        "Vincule ao dispositivo de origem um player exposto ao Assist que aceite controles de reprodução. Diga “para”, “próxima música”, “música anterior”, “pausa” ou “retoma a música” com Controle de dispositivos ativo.",
         this._rows(key, "music_stop_shortcuts", {title: "Player vinculado", fields: {}},
           (row, change) => el("div", {class: "grid"},
             pickDevice("Dispositivo de origem", row.device_id, this._deviceChoices,
               (value) => change("device_id", value)),
             pick("Player de música", row.entity_id,
-              namedChoices(this._entities.filter((item) => item.domain === "media_player")),
+              this._targetChoices("media_player", row.entity_id),
               (value) => change("entity_id", value))),
           "Adicionar player")),
       this._decisionRoutes(),
@@ -1161,14 +1180,13 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   _decisionRouteRow(row, change) {
-    const scripts = namedChoices(this._entities.filter((item) => item.id.startsWith("script.")));
     const actionFields = el("div", {class: "row-list"});
     let entityId = row.entity_id;
     let reply = row.reply;
     const renderAction = (action) => {
       actionFields.replaceChildren();
       if (action === "script") actionFields.append(
-        field("Script", selectControl(entityId, scripts, (value) => {
+        field("Script", selectControl(entityId, this._targetChoices("script", entityId), (value) => {
           entityId = value || undefined;
           change("entity_id", entityId);
         }, {placeholder: "Selecione um script", required: true}),

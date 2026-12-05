@@ -413,6 +413,14 @@ async def _async_music_player(
     return state
 
 
+def supports_music_shortcuts(state: State) -> bool:
+    """Check durable player capabilities without depending on active playback."""
+    features = state.attributes.get(ATTR_SUPPORTED_FEATURES)
+    return isinstance(features, int) and any(
+        features & action.feature for action in _MUSIC_ACTIONS
+    )
+
+
 def _music_action_available(hass: HomeAssistant, state: State, action: MusicAction) -> bool:
     features = state.attributes.get(ATTR_SUPPORTED_FEATURES)
     return (
