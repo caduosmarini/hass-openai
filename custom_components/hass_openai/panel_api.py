@@ -761,7 +761,7 @@ async def _async_conversation_preview(
     shortcuts = options.get(CONF_CONVERSATION_SHORTCUTS, {})
     routes = async_eligible_shortcuts(hass, shortcuts, device_id, _llm_apis(options))
     classifiable = await async_classifiable_shortcuts(
-        hass, shortcuts, routes, device_id, user.id, _llm_apis(options)
+        hass, shortcuts, routes, device_id, user.id, _llm_apis(options), text=text or ""
     )
     matches = exact_shortcuts(routes, text or "")
     local_time_match = not matches and matches_local_time(shortcuts, text or "")

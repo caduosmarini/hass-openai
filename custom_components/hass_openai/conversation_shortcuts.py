@@ -4,7 +4,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
@@ -15,6 +15,7 @@ from homeassistant.components.input_select import ATTR_OPTIONS
 from homeassistant.components.input_select import DOMAIN as INPUT_SELECT
 from homeassistant.components.media_player.const import (
     ATTR_MEDIA_CONTENT_TYPE,
+    ATTR_MEDIA_VOLUME_LEVEL,
     MediaPlayerEntityFeature,
     MediaPlayerState,
     MediaType,
@@ -37,6 +38,7 @@ from homeassistant.const import (
     SERVICE_MEDIA_PREVIOUS_TRACK,
     SERVICE_MEDIA_STOP,
     SERVICE_SELECT_OPTION,
+    SERVICE_VOLUME_SET,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
     UnitOfTemperature,
@@ -62,6 +64,13 @@ from .instructions import async_origin_area_id
 
 _MAX_ROUTES = 254  # Reserve one classifier choice for the normal conversation.
 _WORDS = re.compile(r"[^\W_]+")
+_VOLUME_PERCENT = re.compile(r"(?<![\w.,+−-])([0-9]{1,3})\s*(?:%|por cento\b|percent\b)(?![\w%])")
+_EXACT_VOLUME = re.compile(
+    r"(?:(?:coloca(?:r)?|coloque|poe|bota(?:r)?|bote|deixa(?:r)?|deixe|ajusta(?:r)?|"
+    r"ajuste|define|defina|muda(?:r)?|mude|s[eé]ta(?:r)?|sete) (?:o )?|set (?:the )?)?"
+    r"volume (?:(?:em|para|pra|no|to|at) )?([0-9]{1,3})(?:\s*(?:%|por cento|percent))?"
+    r"(?:,? (?:por favor|please))?"
+)
 _PORTUGUESE_TIME = frozenset(
     {
         "agora sao que horas",
@@ -118,7 +127,7 @@ type ShortcutKind = Literal["temperature", "scene", "time", "music"]
 
 @dataclass(frozen=True, slots=True)
 class MusicAction:
-    """An exact music command with a required player state and capability."""
+    """A playback or volume command for the player linked to the origin."""
 
     service: str
     feature: MediaPlayerEntityFeature
@@ -127,6 +136,8 @@ class MusicAction:
     speech_en: str
     phrases: tuple[str, ...]
     state: MediaPlayerState = MediaPlayerState.PLAYING
+    volume_step: int | None = None
+    volume_percent: int | None = None
 
 
 _MUSIC_ACTIONS = (
@@ -171,6 +182,25 @@ _MUSIC_ACTIONS = (
         ),
         state=MediaPlayerState.PAUSED,
     ),
+    MusicAction(
+        SERVICE_VOLUME_SET, MediaPlayerEntityFeature.VOLUME_SET,
+        "Aumentar volume", "", "",
+        ("aumenta o volume", "aumentar volume", "aumente o volume", "sobe o volume",
+         "sobe o som", "mais alto", "volume mais alto", "volume up", "turn up the volume"),
+        volume_step=5,
+    ),
+    MusicAction(
+        SERVICE_VOLUME_SET, MediaPlayerEntityFeature.VOLUME_SET,
+        "Baixar volume", "", "",
+        ("baixa o volume", "baixar volume", "baixe o volume", "abaixa o volume",
+         "diminui o volume", "diminua o volume", "baixa o som", "mais baixo",
+         "volume mais baixo", "volume down", "turn down the volume"),
+        volume_step=-5,
+    ),
+)
+_SET_VOLUME = MusicAction(
+    SERVICE_VOLUME_SET, MediaPlayerEntityFeature.VOLUME_SET,
+    "Definir volume", "", "", (),
 )
 _MUSIC_ACTION_BY_PHRASE = {
     phrase: action for action in _MUSIC_ACTIONS for phrase in action.phrases
@@ -199,9 +229,26 @@ class ConversationShortcut:
 
 def _normalize_sentence(text: str) -> str:
     """Normalize accents, case and punctuation while still matching all words."""
-    text = unicodedata.normalize("NFKD", text.casefold())
-    text = "".join(char for char in text if not unicodedata.combining(char))
-    return " ".join(_WORDS.findall(text))
+    return " ".join(_WORDS.findall(_strip_accents(text)))
+
+
+def _strip_accents(text: str) -> str:
+    return "".join(
+        char for char in unicodedata.normalize("NFKD", text.casefold())
+        if not unicodedata.combining(char)
+    )
+
+
+def _volume_action(text: str, *, exact: bool) -> MusicAction | None:
+    """Use the amount supplied in the utterance, never an inferred bucket."""
+    text = " ".join(_strip_accents(text).split()).rstrip(".!?")
+    if exact:
+        matches = [match[1]] if (match := _EXACT_VOLUME.fullmatch(text)) else []
+    else:
+        matches = _VOLUME_PERCENT.findall(text)
+    if len(matches) == 1 and (percent := int(matches[0])) <= 100:
+        return replace(_SET_VOLUME, label=f"Definir volume em {percent}%", volume_percent=percent)
+    return None
 
 
 def _required_text(row: Mapping[str, object], key: str) -> str:
@@ -405,7 +452,7 @@ async def _async_music_player(
     state = hass.states.get(entity_id)
     if (
         state is None
-        or state.attributes.get(ATTR_MEDIA_CONTENT_TYPE) not in (MediaType.MUSIC, MediaType.TRACK)
+        or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE)
         or exposed is None
         or not exposed.async_get_should_expose(ASSISTANT, entity_id)
     ):
@@ -423,13 +470,28 @@ def supports_music_shortcuts(state: State) -> bool:
 
 def _music_action_available(hass: HomeAssistant, state: State, action: MusicAction) -> bool:
     features = state.attributes.get(ATTR_SUPPORTED_FEATURES)
-    return (
-        state.state == action.state
-        and state.attributes.get(ATTR_MEDIA_CONTENT_TYPE) in (MediaType.MUSIC, MediaType.TRACK)
-        and isinstance(features, int)
-        and bool(features & action.feature)
-        and hass.services.has_service(MEDIA_PLAYER, action.service)
+    if (
+        not isinstance(features, int)
+        or not features & action.feature
+        or not hass.services.has_service(MEDIA_PLAYER, action.service)
+    ):
+        return False
+    if action.service == SERVICE_VOLUME_SET:
+        return state.state not in (MediaPlayerState.OFF, STATE_UNKNOWN, STATE_UNAVAILABLE) and (
+            _target_volume(state, action) is not None
+        )
+    return state.state == action.state and state.attributes.get(ATTR_MEDIA_CONTENT_TYPE) in (
+        MediaType.MUSIC, MediaType.TRACK,
     )
+
+
+def _target_volume(player: State, action: MusicAction) -> float | None:
+    if action.volume_percent is not None:
+        return action.volume_percent / 100
+    current = player.attributes.get(ATTR_MEDIA_VOLUME_LEVEL)
+    if action.volume_step is not None and type(current) in (float, int) and 0 <= current <= 1:
+        return min(1.0, max(0.0, round(current + action.volume_step / 100, 4)))
+    return None
 
 
 async def async_music_shortcut(
@@ -441,7 +503,7 @@ async def async_music_shortcut(
     llm_apis: str | Sequence[str] | None,
 ) -> tuple[MusicAction, State] | None:
     """Resolve an exact command against the configured player's current state."""
-    action = _MUSIC_ACTION_BY_PHRASE.get(_normalize_sentence(text))
+    action = _MUSIC_ACTION_BY_PHRASE.get(_normalize_sentence(text)) or _volume_action(text, exact=True)
     if action is not None and (
         player := await _async_music_player(hass, settings, device_id, user_id, llm_apis)
     ) is not None and _music_action_available(hass, player, action):
@@ -456,6 +518,8 @@ async def async_classifiable_shortcuts(
     device_id: str | None,
     user_id: str | None,
     llm_apis: str | Sequence[str] | None,
+    *,
+    text: str = "",
 ) -> tuple[ConversationShortcut, ...]:
     """Add the clock and currently available music commands to configured routes."""
     if not settings.get(CONF_SHORTCUTS_ENABLED, False):
@@ -467,18 +531,35 @@ async def async_classifiable_shortcuts(
             "Tell the user the current local clock time. Excludes dates, timers and time elsewhere.",
         ))
     if (player := await _async_music_player(hass, settings, device_id, user_id, llm_apis)) is not None:
+        volume = _volume_action(text, exact=False)
         builtins.extend(
             ConversationShortcut(
-                "music", action.label,
-                f"{action.label}. Control the music player linked to the request's origin. "
-                f"Example requests: {', '.join(action.phrases)}.",
+                "music", action.label, _music_action_instructions(action),
                 player.entity_id,
                 music_action=action,
             )
-            for action in _MUSIC_ACTIONS
+            for action in (*_MUSIC_ACTIONS, *((volume,) if volume else ()))
             if _music_action_available(hass, player, action)
         )
     return (*builtins, *routes)
+
+
+def _music_action_instructions(action: MusicAction) -> str:
+    if action.volume_percent is not None:
+        return (
+            f"Set the volume of the linked player to exactly {action.volume_percent}%. "
+            "Choose only for a request to set this absolute level. Ignore relative changes, "
+            "volume queries, and requests targeting another player."
+        )
+    examples = f"Example requests: {', '.join(action.phrases)}."
+    if action.volume_step is not None:
+        direction = "Increase" if action.volume_step > 0 else "Decrease"
+        return (
+            f"{direction} the linked player's volume by 5 percentage points when the user "
+            "asks for a relative change without specifying an amount or another player. "
+            + examples
+        )
+    return f"{action.label}. Control the music player linked to the request's origin. {examples}"
 
 
 def _response_language(hass: HomeAssistant, user_input: ConversationInput) -> str:
@@ -642,11 +723,15 @@ async def _async_execute_music_action(
     language = _response_language(hass, user_input)
     portuguese = _is_portuguese(language)
     response = intent.IntentResponse(language)
+    volume = _target_volume(player, action)
+    service_data: dict[str, str | float] = {ATTR_ENTITY_ID: player.entity_id}
+    if volume is not None:
+        service_data[ATTR_MEDIA_VOLUME_LEVEL] = volume
     try:
         await hass.services.async_call(
             MEDIA_PLAYER,
             action.service,
-            {ATTR_ENTITY_ID: player.entity_id},
+            service_data,
             blocking=True,
             context=user_input.context,
         )
@@ -656,12 +741,17 @@ async def _async_execute_music_action(
         )
         response.async_set_error(
             intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
-            "Não consegui controlar a reprodução."
-            if portuguese
-            else "I couldn't control playback.",
+            ("Não consegui ajustar o volume." if portuguese else "I couldn't adjust the volume.")
+            if volume is not None
+            else ("Não consegui controlar a reprodução." if portuguese else "I couldn't control playback."),
         )
     else:
-        response.async_set_speech(action.speech_pt if portuguese else action.speech_en)
+        if volume is None:
+            response.async_set_speech(action.speech_pt if portuguese else action.speech_en)
+        elif portuguese:
+            response.async_set_speech(f"Volume em {round(volume * 100)} por cento.")
+        else:
+            response.async_set_speech(f"Volume set to {round(volume * 100)} percent.")
     return response
 
 
@@ -687,7 +777,7 @@ async def async_local_shortcut(
         music_shortcut := await async_music_shortcut(
             hass,
             settings,
-            text,
+            user_input.text,
             user_input.device_id,
             user_input.context.user_id,
             llm_apis,

@@ -26,7 +26,10 @@ _GROUPS = {
         "requests to turn the room lights on or off, without naming a scene or its option. "
         "A request to turn off those lights can be handled by an available off scene.",
     ),
-    "music": ("Música", "Control the music player linked to the device that heard the request."),
+    "music": (
+        "Mídia",
+        "Control playback or adjust the volume of the media player linked to the request's origin.",
+    ),
     "custom": ("Decisões com ações", "Handle an explicitly configured custom request."),
 }
 

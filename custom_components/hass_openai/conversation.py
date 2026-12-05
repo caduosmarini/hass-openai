@@ -371,6 +371,7 @@ class OpenAIConversationEntity(
                 user_input.device_id,
                 user_input.context.user_id,
                 llm_apis,
+                text=user_input.text,
             )
         except ValueError:
             shortcuts = ()
@@ -540,6 +541,7 @@ class OpenAIConversationEntity(
             user_input.device_id,
             user_input.context.user_id,
             llm_apis,
+            text=user_input.text,
         )
         if not shortcuts:
             if trace:
