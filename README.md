@@ -77,6 +77,16 @@ Ao adicionar ou reconfigurar um **Agente de conversa**, ative **Incluir inventá
 
 A tela estima os tokens das instruções gerais e do inventário. Para recalcular com as alterações do formulário, marque **Atualizar estimativa de tokens** e envie o formulário. As instruções específicas da origem, as ferramentas e o histórico contribuem para o total enviado ao modelo durante a conversa.
 
+## Atalhos de conversa
+
+Ao adicionar ou reconfigurar um **Agente de conversa**, abra **Atalhos de conversa** e marque **Ativar atalhos**. A opção **Responder perguntas sobre a hora local** atende perguntas diretas como “Que horas são?” usando o relógio e o fuso horário do Home Assistant.
+
+- Em **Atalhos de temperatura**, escolha um sensor de temperatura exposto ao Assist. Descreva o pedido que corresponde àquele sensor, por exemplo “consultar a temperatura atual da sala”. A resposta usa a leitura e a unidade do sensor.
+- Em **Atalhos de cena**, escolha um `input_select` exposto ao Assist e informe o texto exato da opção. Para a sala, você pode criar uma linha para “Calm Night” e outra para “Normal”. O agente precisa ter **Controle de dispositivos** em **Ferramentas de IA**.
+- Em cada atalho, você pode informar frases completas, uma por linha. Se uma frase corresponder, o agente usa o atalho diretamente. Para outras formas de pedir, o Decisions escolhe entre os atalhos. Pedidos ambíguos, condicionais ou compostos seguem para o agente de conversa.
+
+No pipeline do Assist, **Preferir tratar comandos localmente** deixa o agente nativo tentar primeiro. Os atalhos acima rodam quando o pedido chega ao **Agente de conversa** do OpenAI Personalizado. Um atalho local encerra o pedido sem chamar a OpenAI. Quando o Decisions é necessário, a classificação usa a mesma chamada das perguntas de **Avaliar antes de responder**, enquanto couberem no lote.
+
 ## Áudio com ElevenLabs
 
 1. Na entrada **OpenAI Personalizado**, abra **Reconfigurar** e informe a **Chave de API da ElevenLabs**. A chave também pode ser informada ao instalar a integração. Se a URL da OpenAI continuar a mesma, o campo da chave principal pode ficar vazio para manter o valor salvo.

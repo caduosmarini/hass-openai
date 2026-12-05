@@ -139,6 +139,7 @@
       },
       "entry_type": "Conversation agent",
       "error": {
+        "invalid_conversation_shortcuts": "Check the shortcut names, descriptions, targets, and selector options. Each exact phrase must identify one shortcut.",
         "invalid_decision_questions": "Add 1 to 400 questions. Use unique variable names with lowercase letters, digits and underscores, starting with a letter. Enter at least two distinct choices as name: description, or leave choices blank for a yes probability.",
         "model_required": "Select a model or enter its ID.",
         "code_interpreter_minimal_reasoning": "Code interpreter is not supported with minimal reasoning effort",
@@ -175,6 +176,21 @@
             "store_responses": "If enabled, requests and responses are stored by OpenAI and visible in your OpenAI dashboard logs"
           },
           "sections": {
+            "conversation_shortcuts": {
+              "name": "Conversation shortcuts",
+              "description": "Set up direct replies and actions for simple requests. An exact phrase can run locally. Other phrasings may be classified with OpenAI Decisions. If no shortcut applies, the conversation agent responds as usual.",
+              "data": {
+                "enabled": "Enable shortcuts",
+                "local_time": "Answer requests for the local time",
+                "temperature_shortcuts": "Temperature shortcuts",
+                "scene_shortcuts": "Scene shortcuts"
+              },
+              "data_description": {
+                "local_time": "For requests such as ‘What time is it?’, answer with the Home Assistant local time.",
+                "temperature_shortcuts": "Select a temperature sensor exposed to Assist and describe the request it should answer, such as ‘What is the living room temperature?’.",
+                "scene_shortcuts": "Set an option on an input select helper, such as ‘Turn on movie mode’. Enable **Device control** under AI tools and expose the helper to Assist."
+              }
+            },
             "conversation_decisions": {
               "name": "Evaluate before responding",
               "description": "Evaluates the current message with OpenAI Decisions. Use the result in General instructions as `decisao.variable_name`.",
@@ -485,6 +501,23 @@
     }
   },
   "selector": {
+    "conversation_temperature_shortcut": {
+      "fields": {
+        "name": { "name": "Shortcut name" },
+        "entity_id": { "name": "Temperature sensor" },
+        "instructions": { "name": "When to use this shortcut" },
+        "sentences": { "name": "Exact phrases (one per line)" }
+      }
+    },
+    "conversation_scene_shortcut": {
+      "fields": {
+        "name": { "name": "Shortcut name" },
+        "entity_id": { "name": "Input select helper" },
+        "option": { "name": "Option as shown in the helper" },
+        "instructions": { "name": "When to use this shortcut" },
+        "sentences": { "name": "Exact phrases (one per line)" }
+      }
+    },
     "conversation_decision_question": {
       "fields": {
         "name": { "name": "Variable name" },

@@ -29,6 +29,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import (
     CONF_API_KEY,
     CONF_DEVICE_ID,
+    CONF_ENTITY_ID,
     CONF_LLM_HASS_API,
     CONF_NAME,
     CONF_PROMPT,
@@ -41,12 +42,15 @@ from homeassistant.helpers.field_visibility import FieldCondition
 from homeassistant.helpers.selector import (
     AreaSelector,
     DeviceSelector,
+    EntitySelector,
+    EntitySelectorConfig,
     LanguageSelector,
     LanguageSelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
     ObjectSelector,
+    ObjectSelectorField,
     Selector,
     SelectOptionDict,
     SelectSelector,
@@ -67,6 +71,7 @@ from .const import (
     CONF_CHAT_MODEL,
     CONF_CODE_INTERPRETER,
     CONF_CONVERSATION_DECISIONS,
+    CONF_CONVERSATION_SHORTCUTS,
     CONF_DECISION_CHOICES,
     CONF_DECISION_QUESTIONS,
     CONF_DECISIONS_ENABLED,
@@ -93,12 +98,18 @@ from .const import (
     CONF_REASONING_EFFORT,
     CONF_REASONING_SUMMARY,
     CONF_RECOMMENDED,
+    CONF_SCENE_SHORTCUTS,
     CONF_SERVICE_TIER,
+    CONF_SHORTCUT_LOCAL_TIME,
+    CONF_SHORTCUT_OPTION,
+    CONF_SHORTCUT_SENTENCES,
+    CONF_SHORTCUTS_ENABLED,
     CONF_STT_LANGUAGE_MODE,
     CONF_STT_PREFERRED_LANGUAGE,
     CONF_STT_SECONDARY_LANGUAGE,
     CONF_STORE_RESPONSES,
     CONF_TEMPERATURE,
+    CONF_TEMPERATURE_SHORTCUTS,
     CONF_TOP_P,
     CONF_TTS_SPEED,
     CONF_VERBOSITY,
@@ -174,6 +185,7 @@ from .const import (
     UNSUPPORTED_PRIORITY_SERVICE_TIERS_MODELS,
     UNSUPPORTED_WEB_SEARCH_MODELS,
 )
+from .conversation_shortcuts import conversation_shortcuts
 from .decisions import conversation_questions
 from .instructions import async_conversation_instructions
 from .realtime_settings import is_realtime_model, realtime_transcription_language
@@ -283,6 +295,64 @@ def _conversation_decisions_section() -> data_entry_flow.section:
                         "description_field": CONF_ORIGIN_TEXT,
                         "translation_key": "conversation_decision_question",
                     }
+                ),
+            }
+        ),
+        {"collapsed": True},
+    )
+
+
+def _conversation_shortcut_selector(*, scene: bool) -> ObjectSelector:
+    """Build repeatable shortcut rows with an appropriate entity selector."""
+    entity_filter: EntitySelectorConfig = (
+        {"filter": {"domain": "input_select"}}
+        if scene
+        else {"filter": {"domain": "sensor", "device_class": "temperature"}}
+    )
+    fields: dict[str, ObjectSelectorField] = {
+        CONF_NAME: {"required": True, "selector": TextSelector()},
+        CONF_ENTITY_ID: {"required": True, "selector": EntitySelector(entity_filter)},
+    }
+    if scene:
+        fields[CONF_SHORTCUT_OPTION] = {"required": True, "selector": TextSelector()}
+    fields.update(
+        {
+            CONF_ORIGIN_TEXT: {
+                "required": True,
+                "selector": TextSelector(TextSelectorConfig(multiline=True)),
+            },
+            CONF_SHORTCUT_SENTENCES: {
+                "selector": TextSelector(TextSelectorConfig(multiline=True)),
+            },
+        }
+    )
+    return ObjectSelector(
+        {
+            "fields": fields,
+            "multiple": True,
+            "label_field": CONF_NAME,
+            "description_field": CONF_ENTITY_ID,
+            "translation_key": (
+                "conversation_scene_shortcut"
+                if scene
+                else "conversation_temperature_shortcut"
+            ),
+        }
+    )
+
+
+def _conversation_shortcuts_section() -> data_entry_flow.section:
+    """Build the optional local shortcuts configuration for a conversation agent."""
+    return data_entry_flow.section(
+        probatio.Schema(
+            {
+                probatio.Optional(CONF_SHORTCUTS_ENABLED, default=False): bool,
+                probatio.Optional(CONF_SHORTCUT_LOCAL_TIME, default=True): bool,
+                probatio.Optional(CONF_TEMPERATURE_SHORTCUTS, default=list): (
+                    _conversation_shortcut_selector(scene=False)
+                ),
+                probatio.Optional(CONF_SCENE_SHORTCUTS, default=list): (
+                    _conversation_shortcut_selector(scene=True)
                 ),
             }
         ),
@@ -789,6 +859,9 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                     probatio.Optional(CONF_DEVICE_INSTRUCTIONS): _origin_instructions_section(
                         DeviceSelector(), "device_instruction_rule"
                     ),
+                    probatio.Optional(CONF_CONVERSATION_SHORTCUTS): (
+                        _conversation_shortcuts_section()
+                    ),
                     probatio.Optional(CONF_CONVERSATION_DECISIONS): (
                         _conversation_decisions_section()
                     ),
@@ -853,6 +926,7 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                     CONF_AREA_INSTRUCTIONS,
                     CONF_DEVICE_INSTRUCTIONS,
                     CONF_PRELOAD_ASSIST_ENTITIES,
+                    CONF_CONVERSATION_SHORTCUTS,
                 ):
                     if field not in user_input:
                         options.pop(field, None)
@@ -863,6 +937,12 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                     except ValueError:
                         errors["base"] = "invalid_decision_questions"
                 user_input[CONF_CONVERSATION_DECISIONS] = decisions
+                shortcuts = user_input.get(CONF_CONVERSATION_SHORTCUTS, {})
+                if shortcuts.get(CONF_SHORTCUTS_ENABLED):
+                    try:
+                        conversation_shortcuts(shortcuts)
+                    except ValueError:
+                        errors.setdefault("base", "invalid_conversation_shortcuts")
 
             if user_input.get(CONF_LLM_HASS_API) is None:
                 user_input.pop(CONF_LLM_HASS_API, None)

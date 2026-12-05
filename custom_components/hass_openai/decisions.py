@@ -12,14 +12,16 @@ from openai.types.decision_input_message_param import DecisionInputMessageParam
 
 from .const import CONF_DECISION_CHOICES, CONF_ORIGIN_TEXT
 
+MAX_DECISIONS_QUESTIONS = 400
+
 
 def conversation_questions(
     rows: list[dict[str, str]],
 ) -> dict[str, ai_task.EvaluationQuestion]:
     """Convert configured rows to questions usable by the Decisions API."""
     questions: dict[str, ai_task.EvaluationQuestion] = {}
-    if not 1 <= len(rows) <= 400:
-        raise ValueError("Expected between 1 and 400 questions")
+    if not 1 <= len(rows) <= MAX_DECISIONS_QUESTIONS:
+        raise ValueError(f"Expected between 1 and {MAX_DECISIONS_QUESTIONS} questions")
 
     for row in rows:
         name = row.get(CONF_NAME, "").strip()
@@ -64,6 +66,8 @@ async def async_evaluate_questions(
     model: str,
     decision_input: str | list[DecisionInputMessageParam],
     evaluation_questions: Mapping[str, ai_task.EvaluationQuestion],
+    *,
+    skip_refusals: bool = False,
 ) -> dict[str, ai_task.EvaluationAnswer]:
     """Send a batch of evaluation questions and return the answers."""
     questions: list[Question] = []
@@ -114,6 +118,8 @@ async def async_evaluate_questions(
 
     answers: dict[str, ai_task.EvaluationAnswer] = {}
     for answer in response_answers:
+        if skip_refusals and answer.type == "refusal":
+            continue
         if answer.name is None:
             raise HomeAssistantError("OpenAI returned an unnamed answer")
         question_id = answer.name
