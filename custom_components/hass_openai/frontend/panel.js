@@ -120,8 +120,9 @@ const STYLE = `
   .prompt-body .prompt-code, .prompt-body textarea.prompt-input {
     width: 100%; margin: 0;
     border: 0; border-radius: 0; padding: 12px 14px 12px calc(var(--gutter) + 12px);
-    font: 400 clamp(13px, 1.12vw, 15px)/1.6 ui-monospace, Consolas, monospace;
-    font-variant-ligatures: none; letter-spacing: 0; tab-size: 4;
+    font: 400 12px/19px ui-monospace, Consolas, monospace;
+    font-variant-ligatures: none; font-kerning: none; letter-spacing: 0; tab-size: 4;
+    text-align: start; text-indent: 0; text-transform: none; word-spacing: 0;
     scrollbar-width: thin;
     white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
   }
@@ -193,6 +194,7 @@ const STYLE = `
     position: sticky; bottom: 0; display: flex; gap: 10px; justify-content: space-between;
     align-items: center; padding: 12px 0; background: var(--background);
   }
+  .surface[aria-labelledby="tab-prompts"] + .footer { position: static; }
   .footer .status { color: var(--muted); }
   .loading { border-radius: 6px; height: 22px; background: var(--rule); width: min(100%, 30ch); }
   @media (max-width: 620px) {
@@ -377,6 +379,9 @@ function promptAutocomplete(input, code, body, getStates) {
   let completion;
   let options = [];
   let active = 0;
+  let suggestionCaret = 0;
+  const atSuggestionCaret = () =>
+    input.selectionStart === suggestionCaret && input.selectionEnd === suggestionCaret;
 
   const close = () => {
     list.hidden = true;
@@ -394,6 +399,10 @@ function promptAutocomplete(input, code, body, getStates) {
     else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
   };
   const commit = (index) => {
+    if (!atSuggestionCaret()) {
+      close();
+      return;
+    }
     const {name} = options[index];
     const {start, end, kind, needsQuotes} = completion;
     const addParens = kind === "function" && !/^\s*\(/.test(input.value.slice(end));
@@ -417,6 +426,7 @@ function promptAutocomplete(input, code, body, getStates) {
   const refresh = (manual = false) => {
     completion = promptCompletion(input, manual);
     if (!completion) return close();
+    suggestionCaret = input.selectionStart;
     const {kind, query} = completion;
     const key = promptSearchText(query);
     const matches = (value) => promptSearchText(value).includes(key);
@@ -442,6 +452,9 @@ function promptAutocomplete(input, code, body, getStates) {
   input.addEventListener("compositionend", () => refresh());
   input.addEventListener("click", close);
   input.addEventListener("blur", close);
+  input.addEventListener("selectionchange", () => {
+    if (!atSuggestionCaret()) close();
+  });
   input.addEventListener("scroll", position);
   input.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
@@ -451,11 +464,15 @@ function promptAutocomplete(input, code, body, getStates) {
       return;
     }
     if (list.hidden) return;
+    if (!atSuggestionCaret() || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+      close();
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const offset = event.key === "ArrowDown" ? 1 : -1;
       select((active + offset + options.length) % options.length);
-    } else if (event.key === "Escape" || event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
+    } else if (event.key === "Escape" || event.key === "Enter" || event.key === "Tab") {
       event.preventDefault();
       if (event.key === "Escape") close();
       else commit(active);
@@ -475,6 +492,7 @@ function promptEditor(value, change, wrapped, changeWrap, getStates) {
   });
   const body = el("div", {class: "prompt-body"}, code, input);
   const syncScroll = () => {
+    code.scrollTop = input.scrollTop;
     code.scrollLeft = input.scrollLeft;
     code.style.setProperty("--prompt-scroll-x", `${code.scrollLeft}px`);
   };
