@@ -124,17 +124,35 @@ const STYLE = `
   .row-disclosure .row > .bar { justify-content: flex-end; }
   .row-description { display: block; }
   .row-description:empty, .row-disclosure[open] > summary .row-description { display: none; }
-  .scene-fields { display: grid; gap: 12px; min-width: 0; }
-  .scene-overview strong { display: block; }
-  .scene-overview p { max-width: none; }
-  .scene-details > details { border-top: 1px solid var(--rule); }
-  .scene-details > details:last-child { border-bottom: 1px solid var(--rule); }
-  .scene-details summary { justify-content: flex-start; padding: 8px 9px; }
-  .scene-detail-label { flex: 1; }
-  .scene-detail-label small { display: block; }
-  .scene-detail-value { max-width: 48%; text-align: end; }
-  .scene-detail-body { padding: 4px 9px 12px; }
-  .scene-detail-body > small { display: block; margin-top: 8px; }
+  .row-list.boxed { gap: 8px; }
+  .settings-box {
+    border: 1px solid color-mix(in srgb, var(--rule), var(--ink) 16%); border-radius: 9px;
+    background: var(--surface); min-width: 0;
+  }
+  .settings-box > summary { border-radius: 8px; padding: 9px 12px; min-height: 44px; }
+  .settings-box[open] { border-color: color-mix(in srgb, var(--rule), var(--accent) 40%); }
+  .settings-box[open] > summary {
+    border-radius: 8px 8px 0 0; border-bottom: 1px solid var(--rule);
+    background: color-mix(in srgb, var(--surface), var(--accent) 8%);
+  }
+  .settings-box > summary > div { flex: 1; min-width: 0; }
+  .settings-box[open] > summary .row-description:not(:empty) { display: block; }
+  .settings-box > .row { padding: 11px 12px 12px; }
+  .settings-box > .row > .bar { justify-content: flex-end; }
+  .settings-group {
+    display: grid; gap: 8px; min-width: 0; padding: 10px;
+    border: 1px solid var(--rule); border-radius: 8px; background: var(--background);
+  }
+  .settings-box .shortcut-detail-body > small { display: block; margin-top: 8px; }
+  .shortcut-fields { display: grid; gap: 12px; min-width: 0; }
+  .shortcut-overview strong { display: block; }
+  .shortcut-overview p { max-width: none; }
+  .shortcut-details { display: grid; gap: 8px; }
+  .shortcut-details summary { justify-content: flex-start; padding: 8px 9px; }
+  .shortcut-detail-label { flex: 1; }
+  .shortcut-detail-label small { display: block; }
+  .shortcut-detail-value { max-width: 48%; text-align: end; }
+  .shortcut-detail-body { padding: 4px 9px 12px; }
   .prompt-region h2 { color: var(--accent); }
   .row {
     display: grid; gap: 12px; border-top: 1px solid var(--rule);
@@ -290,7 +308,7 @@ const STYLE = `
   .history-steps p { margin-top: 2px; }
   .loading { border-radius: 6px; height: 22px; background: var(--rule); width: min(100%, 30ch); }
   @media (max-width: 740px) {
-    .scene-fields .grid { grid-template-columns: 1fr; }
+    .shortcut-fields .grid { grid-template-columns: 1fr; }
   }
   @media (max-width: 620px) {
     .shell { padding: 14px 12px 8px; }
@@ -1093,7 +1111,7 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   _rowList(current, update, initial, renderRow, addLabel) {
-    const container = el("div", {class: "row-list"});
+    const container = el("div", {class: initial.boxed ? "row-list boxed" : "row-list"});
     const openRows = () => Array.from(container.querySelectorAll(":scope > details"), (row) => row.open);
     const render = (expanded = []) => {
       const list = current().map((value, index) => {
@@ -1116,7 +1134,7 @@ class HassOpenAIPanel extends HTMLElement {
           const summaries = container.querySelectorAll(":scope > details > summary");
           (summaries[Math.min(index, summaries.length - 1)] ?? container.querySelector("[data-add]"))?.focus();
         }}, initial.removeLabel ?? "Remover");
-        return el("details", {class: "disclosure row-disclosure", open: expanded[index]},
+        return el("details", {class: initial.boxed ? "disclosure row-disclosure settings-box" : "disclosure row-disclosure", open: expanded[index]},
           el("summary", {}, description ? el("div", {}, title, description) : title),
           el("div", {class: "row"}, renderRow(value, change), el("div", {class: "bar"}, remove)));
       });
@@ -1124,7 +1142,9 @@ class HassOpenAIPanel extends HTMLElement {
         const open = openRows();
         update([...current(), {...initial.fields}]);
         render([...open, true]);
-        container.querySelector(":scope > details:last-of-type :is(input, select, textarea)")?.focus();
+        const added = container.querySelector(":scope > details:last-of-type");
+        const input = [...added.querySelectorAll("input, select, textarea")].find((item) => item.getClientRects().length);
+        (input ?? added.querySelector("summary")).focus();
       }}, addLabel);
       container.replaceChildren(...list, el("div", {class: "bar"}, add));
     };
@@ -1146,18 +1166,10 @@ class HassOpenAIPanel extends HTMLElement {
     ];
   }
 
-  _temperatureShortcutRow(row, change) {
-    return el("div", {class: "grid"},
-      editText("Nome do atalho", row.name, (value) => change("name", value)),
-      pick("Sensor de temperatura", row.entity_id, this._targetChoices("sensor", row.entity_id),
-        (id) => change("entity_id", id)),
-      editText("Quando usar", row.instructions, (value) => change("instructions", value), {
-        multiline: true,
-      }),
-      editText("Frases exatas, uma por linha", row.sentences, (value) => change("sentences", value), {
-        multiline: true,
-      }),
-      this._shortcutOriginFields(row, change));
+  _originNames(row) {
+    return [[row.source_areas, this._areaChoices], [row.source_devices, this._deviceChoices]]
+      .flatMap(([ids, choices]) => (ids ?? []).map((id) => choices.find(([key]) => key === id)?.[1] ?? id))
+      .join(" ou ");
   }
 
   _sceneActionLabel(row) {
@@ -1166,29 +1178,57 @@ class HassOpenAIPanel extends HTMLElement {
     return `${name}: ${row.option}`;
   }
 
-  _sceneShortcutRow(row, change) {
+  _temperatureActionLabel(row) {
+    return row.entity_id ? `Ler ${row.entity_id}` : "";
+  }
+
+  _shortcutRow(row, change, domain) {
+    const scene = domain === "input_select";
     const current = {...row};
     const action = el("strong");
     const origin = el("p");
-    const phraseCount = el("small", {class: "scene-detail-value"});
-    const originNames = el("small", {class: "scene-detail-value"});
+    const phraseCount = el("small", {class: "shortcut-detail-value"});
+    const originNames = el("small", {class: "shortcut-detail-value"});
     const refreshSummary = () => {
       const phrases = (current.sentences ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-      const origins = [[current.source_areas, this._areaChoices], [current.source_devices, this._deviceChoices]]
-        .flatMap(([ids, choices]) => (ids ?? []).map((id) => choices.find(([key]) => key === id)?.[1] ?? id));
-      const destination = this._sceneActionLabel(current);
+      const origins = this._originNames(current);
+      const destination = scene ? this._sceneActionLabel(current) : this._temperatureActionLabel(current);
       const request = phrases[0] ? `“${phrases[0]}”` : "Pedido reconhecido pelo Decisions";
-      action.textContent = destination ? `${request} → ${destination}` : "Escolha o auxiliar e a opção.";
-      origin.textContent = origins.length ? `Origem permitida · ${origins.join(" ou ")}` : "Aceita pedidos de qualquer origem.";
+      action.textContent = destination ? `${request} → ${destination}`
+        : scene ? "Escolha o auxiliar e a opção." : "Escolha o sensor de temperatura.";
+      origin.textContent = origins ? `Origem permitida · ${origins}` : "Aceita pedidos de qualquer origem.";
       phraseCount.textContent = phrases.length === 0 ? "Nenhuma"
         : phrases.length === 1 ? "1 frase" : `${phrases.length} frases`;
-      originNames.textContent = origins.join(" ou ") || "Qualquer origem";
+      originNames.textContent = origins || "Qualquer origem";
     };
     const update = (key, value) => {
       current[key] = value;
       change(key, value);
       refreshSummary();
     };
+    const name = editText("Nome do atalho", row.name, (value) => update("name", value));
+    const target = scene ? this._sceneTargetFields(current, update)
+      : pick("Sensor de temperatura", row.entity_id, this._targetChoices(domain, row.entity_id),
+        (id) => update("entity_id", id));
+    const details = (heading, help, value, ...fields) => el("details", {class: "disclosure settings-box"},
+      el("summary", {}, el("span", {class: "shortcut-detail-label"}, el("strong", {}, heading), el("small", {}, help)), value),
+      el("div", {class: "shortcut-detail-body"}, fields));
+    refreshSummary();
+    return el("div", {class: "shortcut-fields"},
+      el("div", {class: "shortcut-overview"}, action, origin),
+      scene ? [name, target] : el("div", {class: "grid"}, name, target),
+      editText("Quando usar o Decisions", row.instructions, (value) => update("instructions", value), {
+        multiline: true,
+      }),
+      el("div", {class: "shortcut-details"},
+        details("Frases exatas", "Uma frase exata roda direto.", phraseCount,
+          editText("Frases exatas, uma por linha", row.sentences, (value) => update("sentences", value), {multiline: true})),
+        details("Filtros de origem", "Cômodos ou dispositivos que podem acionar o atalho.", originNames,
+          el("div", {class: "grid"}, this._shortcutOriginFields(row, update)),
+          el("small", {}, "Basta corresponder a um dos filtros. Com os dois vazios, o atalho vale para qualquer origem."))));
+  }
+
+  _sceneTargetFields(current, update) {
     const option = el("div");
     const renderOption = () => {
       const options = this._entities.find((item) => item.id === current.entity_id)?.options;
@@ -1197,29 +1237,13 @@ class HassOpenAIPanel extends HTMLElement {
         ? pick("Opção", current.option, options, select)
         : editText("Opção", current.option, select));
     };
-    const auxiliary = pick("Auxiliar", row.entity_id, this._targetChoices("input_select", row.entity_id), (id) => {
+    const auxiliary = pick("Auxiliar", current.entity_id, this._targetChoices("input_select", current.entity_id), (id) => {
       update("entity_id", id);
       update("option", "");
       renderOption();
     });
-    const details = (heading, help, value, ...fields) => el("details", {class: "disclosure"},
-      el("summary", {}, el("span", {class: "scene-detail-label"}, el("strong", {}, heading), el("small", {}, help)), value),
-      el("div", {class: "scene-detail-body"}, fields));
     renderOption();
-    refreshSummary();
-    return el("div", {class: "scene-fields"},
-      el("div", {class: "scene-overview"}, action, origin),
-      editText("Nome do atalho", row.name, (value) => update("name", value)),
-      el("div", {class: "grid"}, auxiliary, option),
-      editText("Quando usar o Decisions", row.instructions, (value) => update("instructions", value), {
-        multiline: true,
-      }),
-      el("div", {class: "scene-details"},
-        details("Frases exatas", "Uma frase exata roda direto.", phraseCount,
-          editText("Frases exatas, uma por linha", row.sentences, (value) => update("sentences", value), {multiline: true})),
-        details("Filtros de origem", "Cômodos ou dispositivos que podem acionar o atalho.", originNames,
-          el("div", {class: "grid"}, this._shortcutOriginFields(row, update)),
-          el("small", {}, "Basta corresponder a um dos filtros. Com os dois vazios, o atalho vale para qualquer origem."))));
+    return el("div", {class: "grid"}, auxiliary, option);
   }
 
   _shortcuts() {
@@ -1247,18 +1271,26 @@ class HassOpenAIPanel extends HTMLElement {
         toggle("Controle de dispositivos", this._draft.fields.device_control,
           (value) => this._update("device_control", value), "Permite executar atalhos de cena, de mídia e scripts.")),
       this._section("Temperatura",
-        "Escolha um sensor exposto ao Assist. Se definir cômodos ou dispositivos de origem, basta um dos filtros corresponder.",
-        this._rows(key, "temperature_shortcuts", {title: "Atalho de temperatura", fields: {}},
-          (row, change) => this._temperatureShortcutRow(row, change), "Adicionar atalho de temperatura")),
+        "Escolha qual sensor exposto ao Assist fornece a temperatura.",
+        this._rows(key, "temperature_shortcuts", {
+          title: "Atalho de temperatura", fields: {}, removeLabel: "Remover atalho", boxed: true,
+          describe: (row) => this._temperatureActionLabel(row),
+        }, (row, change) => this._shortcutRow(row, change, "sensor"), "Adicionar atalho de temperatura")),
       this._section("Cenas",
         "Escolha um auxiliar exposto ao Assist e a opção que ele deve receber.",
         this._rows(key, "scene_shortcuts", {
-          title: "Atalho de cena", fields: {}, removeLabel: "Remover atalho",
+          title: "Atalho de cena", fields: {}, removeLabel: "Remover atalho", boxed: true,
           describe: (row) => this._sceneActionLabel(row),
-        }, (row, change) => this._sceneShortcutRow(row, change), "Adicionar atalho de cena")),
+        }, (row, change) => this._shortcutRow(row, change, "input_select"), "Adicionar atalho de cena")),
       this._section("Controles de mídia",
         "Vincule um player exposto ao Assist ao dispositivo de origem. Além de controlar a reprodução, diga “aumenta o volume” ou “baixa o volume” para ajustar em 5 pontos percentuais, ou “coloca o volume em 37%” para definir um valor. Os comandos dependem dos recursos do player e de Controle de dispositivos ativo.",
-        this._rows(key, "music_stop_shortcuts", {title: "Player vinculado", fields: {}},
+        this._rows(key, "music_stop_shortcuts", {
+          title: "Player vinculado", fields: {}, boxed: true, removeLabel: "Remover vínculo",
+          describe: (row) => {
+            const device = this._deviceChoices.find(([id]) => id === row.device_id)?.[1] ?? row.device_id;
+            return [device, row.entity_id].filter(Boolean).join(" → ");
+          },
+        },
           (row, change) => el("div", {class: "grid"},
             pickDevice("Dispositivo de origem", row.device_id, this._deviceChoices,
               (value) => change("device_id", value)),
@@ -1322,33 +1354,64 @@ class HassOpenAIPanel extends HTMLElement {
     const options = this._draft.fields[key] ?? {};
     const set = (name, value) => this._update(key, {...this._draft.fields[key], [name]: value});
     const hasExistingQuestion = Boolean(options.instructions || options.options?.length);
-    const optionRow = {title: "Opção da decisão", fields: {action: "reply"}};
+    const describeQuestion = (question) => {
+      const count = question.options?.length ?? 0;
+      return `${this._originNames(question) || "Qualquer origem"} · ${count} ${count === 1 ? "opção" : "opções"}`;
+    };
+    const optionRow = {
+      title: "Opção da decisão", fields: {action: "reply"}, boxed: true, removeLabel: "Remover opção",
+      describe: (row) => {
+        if (row.action === "script") return row.entity_id ? `Executar script · ${row.entity_id}` : "Executar script";
+        if (row.action === "reply") return "Responder com texto fixo";
+        return row.action === "llm" ? "Encaminhar ao modelo principal" : "";
+      },
+    };
     const renderOption = (row, change) => this._decisionRouteRow(row, change);
-    const renderQuestion = (question, change, optionList) => el("div", {class: "row-list"},
-      editText("Pergunta do classificador", question.instructions, (value) => change("instructions", value), {
-        multiline: true, help: "Descreva o que o Decisions deve identificar no pedido.",
-      }),
-      el("div", {class: "grid"}, this._shortcutOriginFields(question, change)),
-      el("small", {}, "A pergunta vale para qualquer origem se os dois filtros estiverem vazios. Se preencher os dois, basta coincidir com o cômodo ou com o dispositivo."),
-      toggle("Incluir contexto da conversa", question.include_context ?? true, (value) => change("include_context", value),
-        "Envia as instruções do agente e o histórico disponível junto com a fala atual."),
-      optionList);
+    const renderQuestion = (question, change, optionList, legacy = false) => el("div", {class: "row-list"},
+      el("details", {class: "disclosure settings-box", open: !legacy && !question.name},
+        el("summary", {}, el("div", {}, el("strong", {}, "Configuração da pergunta"),
+          el("small", {class: "row-description"}, "Instrução, filtros de origem e contexto"))),
+        el("div", {class: "row"},
+          editText("Nome da pergunta", question.name, (value) => change("name", value),
+            {required: !legacy, placeholder: legacy ? "Decisões com ações" : undefined}),
+          editText("Pergunta do classificador", question.instructions, (value) => change("instructions", value), {
+            multiline: true, help: "Descreva o que o Decisions deve identificar no pedido.",
+          }),
+          el("div", {class: "grid"}, this._shortcutOriginFields(question, change)),
+          el("small", {}, "Basta corresponder a um dos filtros. Com os dois vazios, a pergunta vale para qualquer origem."),
+          toggle("Incluir contexto da conversa", question.include_context ?? true, (value) => change("include_context", value),
+            "Envia as instruções do agente e o histórico disponível junto com a fala atual."))),
+      el("div", {class: "settings-group"}, el("h3", {}, "Opções desta pergunta"), optionList));
+    let legacyQuestion;
+    if (hasExistingQuestion) {
+      const title = el("h3", {}, options.name || "Pergunta existente");
+      const description = el("small", {class: "row-description"}, describeQuestion(options));
+      const change = (name, value) => {
+        set(name, value);
+        const current = this._draft.fields[key];
+        title.textContent = current.name || "Pergunta existente";
+        description.textContent = describeQuestion(current);
+      };
+      const optionList = this._rowList(() => this._draft.fields[key].options ?? [],
+        (rows) => change("options", rows), optionRow, renderOption, "Adicionar opção");
+      legacyQuestion = el("details", {class: "disclosure settings-box"},
+        el("summary", {}, el("div", {}, title, description)),
+        el("div", {class: "row"}, renderQuestion(options, change, optionList, true)));
+    }
     return this._section("Decisões com ações",
       "A triagem escolhe uma pergunta disponível para a origem do pedido. O Decisions avalia apenas as opções dessa pergunta. Se nenhuma se aplicar, o agente responde normalmente.",
       toggle("Ativar decisões com ações", options.enabled, (value) => set("enabled", value)),
-      hasExistingQuestion ? this._section("Pergunta existente", null,
-        editText("Nome da pergunta", options.name, (value) => set("name", value),
-          {placeholder: "Decisões com ações"}),
-        renderQuestion(options, set, this._rows(key, "options", optionRow, renderOption, "Adicionar opção"))) : null,
-      this._rows(key, "questions", {title: "Pergunta do Decisions", fields: {}}, (question, change) => {
+      legacyQuestion,
+      this._rows(key, "questions", {
+        title: "Pergunta do Decisions", fields: {}, boxed: true,
+        removeLabel: "Remover pergunta", describe: describeQuestion,
+      }, (question, change) => {
         let currentOptions = question.options ?? [];
         const optionList = this._rowList(() => currentOptions, (rows) => {
           currentOptions = rows;
           change("options", rows);
         }, optionRow, renderOption, "Adicionar opção");
-        return el("div", {class: "row-list"},
-          editText("Nome da pergunta", question.name, (value) => change("name", value), {required: true}),
-          renderQuestion(question, change, optionList));
+        return renderQuestion(question, change, optionList);
       }, "Adicionar pergunta"));
   }
 
@@ -1505,7 +1568,7 @@ class HassOpenAIPanel extends HTMLElement {
         });
         if (request !== serial || !result.isConnected) return;
         result.replaceChildren(...(rows.catalog.length ? rows.catalog.map(({name, entity_id, sentences, example, available_now}) =>
-          el("details", {class: "disclosure row-disclosure"},
+          el("details", {class: "disclosure row-disclosure settings-box"},
             el("summary", {}, el("div", {}, el("h3", {}, name),
               el("small", {}, [entity_id, sentences.length === 1 ? "1 frase" : sentences.length ? `${sentences.length} frases` : "Exemplo",
                 available_now === false ? "Indisponível agora" : null].filter(Boolean).join(" · ")))),
