@@ -574,7 +574,8 @@ function pickMany(label, values, choices, change) {
 function namedChoices(items, byArea) {
   return items.map((item) => {
     const area = byArea?.get(item.area_id);
-    return [item.id, area ? item.name + " · " + area : (item.name ?? item.id)];
+    const name = item.name === item.id ? null : item.name;
+    return [item.id, [name, area, item.entity_id, item.id].filter(Boolean).join(" · ")];
   }).sort((left, right) => left[1].localeCompare(right[1], "pt-BR"));
 }
 
@@ -664,8 +665,10 @@ class HassOpenAIPanel extends HTMLElement {
         (entry.subentries ?? []).map((item) => ({
           ...item, entryId: entry.id, entryTitle: entry.title,
         })));
-      this._areaChoices = namedChoices(result.areas ?? []);
-      this._deviceChoices = namedChoices(result.devices ?? [], new Map(this._areaChoices));
+      const areas = result.areas ?? [];
+      this._areaChoices = namedChoices(areas);
+      this._deviceChoices = namedChoices(result.devices ?? [],
+        new Map(areas.map(({id, name}) => [id, name])));
       this._entities = result.entities ?? [];
       const profile = this._profiles.find((item) => item.id === this._profile?.id)
         ?? this._profiles.find((item) => item.type === "conversation") ?? this._profiles[0];

@@ -34,6 +34,7 @@ from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import llm, template
 
 from .assist_snapshot import async_assist_snapshot
@@ -418,12 +419,20 @@ def _named(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 @callback
 def _async_panel_indexes(hass: HomeAssistant) -> dict[str, Any]:
     registry = dr.async_get(hass)
+    entity_ids = defaultdict(list)
+    for entity in er.async_get(hass).entities.values():
+        if entity.device_id and not entity.disabled_by and entity.domain in (
+            "assist_satellite",
+            MEDIA_PLAYER,
+        ):
+            entity_ids[entity.device_id].append(entity.entity_id)
     devices = _named(
         [
             {
                 "id": device.id,
                 "name": device.name_by_user or device.name or device.id,
                 "area_id": dr.async_get_effective_area_id(hass, device),
+                "entity_id": min(entity_ids.get(device.id, ()), default=None),
             }
             for device in chain(registry.devices, registry.child_devices)
         ]
