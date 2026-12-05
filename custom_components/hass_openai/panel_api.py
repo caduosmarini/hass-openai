@@ -93,6 +93,7 @@ from .conversation_shortcuts import (
     async_classifiable_shortcuts,
     async_eligible_shortcuts,
     async_music_shortcut,
+    async_shortcut_phrase_catalog,
     conversation_shortcuts,
     exact_shortcuts,
     matches_local_time,
@@ -949,12 +950,42 @@ async def async_preview_profile(
 
 
 @callback
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): "hass_openai/panel/phrases",
+        probatio.Required(CONF_DEVICE_ID): str,
+        **_PROFILE_REQUEST,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _async_phrases(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    profile = _async_get_profile(hass, msg)
+    if profile is None or profile[1].subentry_type != conversation.DOMAIN:
+        connection.send_error(msg["id"], "not_found", "Conversation profile not found.")
+        return
+    try:
+        settings = _async_merge_settings(hass, profile[1], msg["settings"])
+        catalog = await async_shortcut_phrase_catalog(
+            hass, settings.get(CONF_CONVERSATION_SHORTCUTS, {}), msg[CONF_DEVICE_ID],
+            connection.user.id, _llm_apis(settings),
+        )
+    except (probatio.Invalid, ValueError) as err:
+        connection.send_error(msg["id"], "invalid_settings", str(err))
+        return
+    connection.send_result(msg["id"], {"catalog": catalog})
+
+
+@callback
 def async_register_panel_api(hass: HomeAssistant) -> None:
     """Register the custom panel's admin-only commands."""
     websocket_api.async_register_command(hass, _async_get)
     websocket_api.async_register_command(hass, _async_save)
     websocket_api.async_register_command(hass, _async_history)
     websocket_api.async_register_command(hass, _async_preview)
+    websocket_api.async_register_command(hass, _async_phrases)
 
 
 _SERVICE_PROFILE = {probatio.Required("entry_id"): _TEXT, probatio.Required("subentry_id"): _TEXT}

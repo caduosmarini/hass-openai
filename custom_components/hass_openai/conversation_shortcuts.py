@@ -5,7 +5,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Literal, NotRequired, TypedDict
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components.conversation import DOMAIN as ASSISTANT
@@ -124,6 +124,16 @@ _TEMPERATURE_UNITS = {
 }
 
 type ShortcutKind = Literal["temperature", "scene", "time", "music"]
+
+
+class ShortcutPhrases(TypedDict):
+    """Exact phrases and optional playback status for one shortcut."""
+
+    name: str
+    sentences: Sequence[str]
+    entity_id: NotRequired[str]
+    available_now: NotRequired[bool]
+    example: NotRequired[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,6 +439,8 @@ async def _async_music_player(
     device_id: str | None,
     user_id: str | None,
     llm_apis: str | Sequence[str] | None,
+    *,
+    include_unavailable: bool = False,
 ) -> State | None:
     """Get the exposed and authorized player associated with this origin."""
     selected_apis = [llm_apis] if isinstance(llm_apis, str) else llm_apis or []
@@ -453,7 +465,7 @@ async def _async_music_player(
     state = hass.states.get(entity_id)
     if (
         state is None
-        or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE)
+        or (not include_unavailable and state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE))
         or exposed is None
         or not exposed.async_get_should_expose(ASSISTANT, entity_id)
     ):
@@ -510,6 +522,52 @@ async def async_music_shortcut(
     ) is not None and _music_action_available(hass, player, action):
         return action, player
     return None
+
+
+async def async_shortcut_phrase_catalog(
+    hass: HomeAssistant,
+    settings: Mapping[str, object],
+    device_id: str,
+    user_id: str,
+    llm_apis: str | Sequence[str] | None,
+) -> list[ShortcutPhrases]:
+    """List exact commands for a device without running the classifier or an action."""
+    if not settings.get(CONF_SHORTCUTS_ENABLED, False):
+        return []
+    routes = async_eligible_shortcuts(hass, settings, device_id, llm_apis)
+    catalog: list[ShortcutPhrases] = [
+        {"name": route.name, "entity_id": route.entity_id, "sentences": route.sentences}
+        for route in routes
+        if route.sentences
+    ]
+    claimed = {_normalize_sentence(text) for route in routes for text in route.sentences}
+    if settings.get(CONF_SHORTCUT_LOCAL_TIME, True):
+        phrases = _TIME_SENTENCES | _PORTUGUESE_TIME_ALIASES
+        if unclaimed := sorted(phrases - claimed):
+            catalog.append({"name": "Hora local", "sentences": unclaimed})
+        claimed.update(phrases)
+    player = await _async_music_player(
+        hass, settings, device_id, user_id, llm_apis, include_unavailable=True
+    )
+    if player is None:
+        return catalog
+    features = player.attributes.get(ATTR_SUPPORTED_FEATURES)
+    if not isinstance(features, int):
+        return catalog
+    for action in _MUSIC_ACTIONS:
+        sentences = [text for text in action.phrases if text not in claimed]
+        if sentences and features & action.feature:
+            catalog.append({
+                "name": action.label, "sentences": sentences, "entity_id": player.entity_id,
+                "available_now": _music_action_available(hass, player, action),
+            })
+    if features & MediaPlayerEntityFeature.VOLUME_SET:
+        catalog.append({
+            "name": _SET_VOLUME.label, "sentences": (), "entity_id": player.entity_id,
+            "example": "Coloca o volume em 37% (de 0% a 100%)",
+            "available_now": _music_action_available(hass, player, replace(_SET_VOLUME, volume_percent=37)),
+        })
+    return catalog
 
 
 async def async_classifiable_shortcuts(

@@ -959,6 +959,7 @@ class HassOpenAIPanel extends HTMLElement {
   _render() {
     ++this._previewSerial;
     this._previewArea = null;
+    this._invalidatePhraseCatalog = null;
     const profile = this._profile;
     const choices = this._profiles.map((item) => [
       item.id,
@@ -1004,6 +1005,7 @@ class HassOpenAIPanel extends HTMLElement {
   _update(key, value) {
     this._draft.fields[key] = value;
     this._invalidatePreview();
+    if (["conversation_shortcuts", "device_control"].includes(key)) this._invalidatePhraseCatalog?.();
     this._renderFooter();
   }
 
@@ -1265,6 +1267,7 @@ class HassOpenAIPanel extends HTMLElement {
               (value) => change("entity_id", value))),
           "Adicionar player")),
       this._decisionRoutes(),
+      this._phraseCatalogSection(),
       this._previewSection(true),
     ];
   }
@@ -1479,6 +1482,49 @@ class HassOpenAIPanel extends HTMLElement {
       Number.isFinite(step.elapsed_ms) ? el("small", {}, `+${step.elapsed_ms} ms`) : null,
       detail ? el("p", {}, detail) : null,
       tools.length ? el("p", {}, "Ferramentas · ", tools.join(", ")) : null);
+  }
+
+  _phraseCatalogSection() {
+    let device = "";
+    let serial = 0;
+    const result = el("div", {class: "result", "aria-live": "polite"});
+    this._invalidatePhraseCatalog = () => {
+      ++serial;
+      if (device) result.replaceChildren(el("p", {}, "Atualize a lista para ver as frases do rascunho."));
+    };
+    const load = async () => {
+      const request = ++serial;
+      result.replaceChildren();
+      if (!device) return;
+      result.append(el("p", {}, "Carregando frases…"));
+      try {
+        const rows = await this._hass.callWS({
+          type: "hass_openai/panel/phrases",
+          entry_id: this._profile.entryId, subentry_id: this._profile.id,
+          device_id: device, settings: this._patch(),
+        });
+        if (request !== serial || !result.isConnected) return;
+        result.replaceChildren(...(rows.catalog.length ? rows.catalog.map(({name, entity_id, sentences, example, available_now}) =>
+          el("details", {class: "disclosure row-disclosure"},
+            el("summary", {}, el("div", {}, el("h3", {}, name),
+              el("small", {}, [entity_id, sentences.length === 1 ? "1 frase" : sentences.length ? `${sentences.length} frases` : "Exemplo",
+                available_now === false ? "Indisponível agora" : null].filter(Boolean).join(" · ")))),
+            el("div", {class: "row"}, example ? el("p", {}, example) : null,
+              sentences.length ? el("ul", {}, sentences.map((sentence) => el("li", {}, sentence))) : null)))
+          : [el("p", {}, "Nenhuma frase exata se aplica a esse dispositivo.")]));
+      } catch (error) {
+        if (request === serial && result.isConnected) result.replaceChildren(
+          el("p", {class: "failure"}, formError(error, "Não foi possível listar as frases.")));
+      }
+    };
+    const refresh = el("button", {type: "button", disabled: true, onclick: () => void load()}, "Atualizar lista");
+    return this._section("Frases por dispositivo",
+      "Veja as frases exatas que valem para um dispositivo, incluindo as do cômodo dele. Os controles de mídia dependem do estado atual do player.",
+      el("div", {class: "grid"}, pickDevice("Dispositivo de origem", device, this._deviceChoices, (id) => {
+        device = id;
+        refresh.disabled = !id;
+        void load();
+      })), el("div", {class: "bar"}, refresh), result);
   }
 
   _previewSection(shortcuts) {
