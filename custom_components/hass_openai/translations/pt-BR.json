@@ -120,7 +120,7 @@
             },
             "step": {
                 "init": {
-                    "description": "**Estimativa de tokens iniciais · {startup_tokens}**\n\n- Instruções gerais · {instruction_tokens}\n- Inventário do Assist · {assist_tokens}\n\nA estimativa usa um token a cada quatro caracteres de texto. As instruções do cômodo e do dispositivo de origem, as ferramentas e as mensagens anteriores podem aumentar esse total quando o agente rodar.",
+                    "description": "**Estimativa de tokens iniciais · {startup_tokens}**\n\n- Instruções gerais · {instruction_tokens}\n- Inventário do Assist · {assist_tokens}\n- Itens do inventário excluídos pelo limite de tamanho · {inventory_omitted}\n\nA estimativa usa um token a cada quatro caracteres de texto. As instruções do cômodo e do dispositivo de origem, as ferramentas e as mensagens anteriores podem aumentar esse total quando o agente rodar.",
                     "data": {
                         "chat_model": "Modelo",
                         "llm_hass_api": "Ferramentas de IA",
@@ -217,7 +217,7 @@
             "step": {
                 "init": {
                     "title": "Relay Realtime",
-                    "description": "Salve o relay e abra **Reconfigurar** para ver o caminho que você vai usar no Echo.\n\n**Estimativa de tokens iniciais · {startup_tokens}**\n\n- Instruções do relay, incluindo cômodo, dispositivo e verbosidade · {instruction_tokens}\n- Inventário do Assist · {assist_tokens}\n- Prompt enviado pelo Echo na última sessão · {echo_prompt_tokens}\n- Esquemas das ferramentas do Echo na última sessão · {echo_tool_tokens}\n\nO relay estima um token a cada quatro caracteres de texto, antes do áudio. O total soma os valores disponíveis. Um traço indica um valor ainda não observado.",
+                    "description": "Salve o relay e abra **Reconfigurar** para ver o caminho que você vai usar no Echo.\n\n**Estimativa de tokens iniciais · {startup_tokens}**\n\n- Instruções do relay, incluindo cômodo, dispositivo e verbosidade · {instruction_tokens}\n- Inventário do Assist · {assist_tokens}\n- Itens do inventário excluídos pelo limite de tamanho · {inventory_omitted}\n- Prompt enviado pelo Echo na última sessão · {echo_prompt_tokens}\n- Esquemas das ferramentas do Echo na última sessão · {echo_tool_tokens}\n\nO relay estima um token a cada quatro caracteres de texto, antes do áudio. O total soma os valores disponíveis. Um traço indica um valor ainda não observado.",
                     "data": {
                         "name": "Nome",
                         "relay_token": "Chave do relay",
@@ -278,7 +278,7 @@
                 },
                 "reconfigure": {
                     "title": "Reconfigurar relay Realtime",
-                    "description": "No Echo, abra **Voice → Realtime voice** e selecione **OpenAI**. Em **Relay**, informe o endereço `wss://` do Home Assistant seguido de `{relay_path}`. Use um endereço que o Echo consiga acessar com um certificado aceito pelo aparelho. Cole a chave do relay em **Key** no Echo.\n\n**Estimativa de tokens iniciais · {startup_tokens}**\n\n- Instruções do relay, incluindo cômodo, dispositivo e verbosidade · {instruction_tokens}\n- Inventário do Assist · {assist_tokens}\n- Prompt enviado pelo Echo na última sessão · {echo_prompt_tokens}\n- Esquemas das ferramentas do Echo na última sessão · {echo_tool_tokens}\n\nO relay estima um token a cada quatro caracteres de texto, antes do áudio. O total soma os valores disponíveis. Um traço indica um valor ainda não observado.",
+                    "description": "No Echo, abra **Voice → Realtime voice** e selecione **OpenAI**. Em **Relay**, informe o endereço `wss://` do Home Assistant seguido de `{relay_path}`. Use um endereço que o Echo consiga acessar com um certificado aceito pelo aparelho. Cole a chave do relay em **Key** no Echo.\n\n**Estimativa de tokens iniciais · {startup_tokens}**\n\n- Instruções do relay, incluindo cômodo, dispositivo e verbosidade · {instruction_tokens}\n- Inventário do Assist · {assist_tokens}\n- Itens do inventário excluídos pelo limite de tamanho · {inventory_omitted}\n- Prompt enviado pelo Echo na última sessão · {echo_prompt_tokens}\n- Esquemas das ferramentas do Echo na última sessão · {echo_tool_tokens}\n\nO relay estima um token a cada quatro caracteres de texto, antes do áudio. O total soma os valores disponíveis. Um traço indica um valor ainda não observado.",
                     "data": {
                         "relay_token": "Chave do relay",
                         "device_id": "Dispositivo de origem",

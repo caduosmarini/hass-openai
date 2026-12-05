@@ -152,7 +152,7 @@
       },
       "step": {
         "init": {
-          "description": "**Estimated initial tokens · {startup_tokens}**\n\n- General instructions · {instruction_tokens}\n- Assist inventory · {assist_tokens}\n\nThe estimate uses one token per four text characters. Instructions for the source area and device, tools, and previous messages can add to this total when the agent runs.",
+          "description": "**Estimated initial tokens · {startup_tokens}**\n\n- General instructions · {instruction_tokens}\n- Assist inventory · {assist_tokens}\n- Inventory items excluded by the size limit · {inventory_omitted}\n\nThe estimate uses one token per four text characters. Instructions for the source area and device, tools, and previous messages can add to this total when the agent runs.",
           "data": {
             "chat_model": "Model",
             "llm_hass_api": "AI tools",
@@ -266,7 +266,7 @@
       "step": {
         "init": {
           "title": "Realtime relay",
-          "description": "Save the relay, then open **Reconfigure** to get the path to enter on the Echo.\n\n**Estimated startup tokens · {startup_tokens}**\n\n- Relay instructions, including area, device, and verbosity · {instruction_tokens}\n- Assist inventory · {assist_tokens}\n- Echo prompt from the last session · {echo_prompt_tokens}\n- Echo tool schemas from the last session · {echo_tool_tokens}\n\nThe relay estimates one token per four text characters, before audio. The total uses available values. A dash means that value has yet to be observed.",
+          "description": "Save the relay, then open **Reconfigure** to get the path to enter on the Echo.\n\n**Estimated startup tokens · {startup_tokens}**\n\n- Relay instructions, including area, device, and verbosity · {instruction_tokens}\n- Assist inventory · {assist_tokens}\n- Inventory items excluded by the size limit · {inventory_omitted}\n- Echo prompt from the last session · {echo_prompt_tokens}\n- Echo tool schemas from the last session · {echo_tool_tokens}\n\nThe relay estimates one token per four text characters, before audio. The total uses available values. A dash means that value has yet to be observed.",
           "data": {
             "name": "Name",
             "relay_token": "Relay key",
@@ -327,7 +327,7 @@
         },
         "reconfigure": {
           "title": "Reconfigure Realtime relay",
-          "description": "On the Echo, open **Voice → Realtime voice** and select **OpenAI**. In **Relay**, enter the Home Assistant `wss://` address followed by `{relay_path}`. Use an address the Echo can reach with a certificate it trusts. Paste the relay key into **Key** on the Echo.\n\n**Estimated startup tokens · {startup_tokens}**\n\n- Relay instructions, including area, device, and verbosity · {instruction_tokens}\n- Assist inventory · {assist_tokens}\n- Echo prompt from the last session · {echo_prompt_tokens}\n- Echo tool schemas from the last session · {echo_tool_tokens}\n\nThe relay estimates one token per four text characters, before audio. The total uses available values. A dash means that value has yet to be observed.",
+          "description": "On the Echo, open **Voice → Realtime voice** and select **OpenAI**. In **Relay**, enter the Home Assistant `wss://` address followed by `{relay_path}`. Use an address the Echo can reach with a certificate it trusts. Paste the relay key into **Key** on the Echo.\n\n**Estimated startup tokens · {startup_tokens}**\n\n- Relay instructions, including area, device, and verbosity · {instruction_tokens}\n- Assist inventory · {assist_tokens}\n- Inventory items excluded by the size limit · {inventory_omitted}\n- Echo prompt from the last session · {echo_prompt_tokens}\n- Echo tool schemas from the last session · {echo_tool_tokens}\n\nThe relay estimates one token per four text characters, before audio. The total uses available values. A dash means that value has yet to be observed.",
           "data": {
             "relay_token": "Relay key",
             "device_id": "Source device",

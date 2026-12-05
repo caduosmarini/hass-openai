@@ -1,6 +1,7 @@
 """Build the Assist inventory for conversation and Realtime."""
 
 from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass
 from functools import partial
 import json
 import math
@@ -22,6 +23,31 @@ _compact_json = partial(json.dumps, ensure_ascii=False, separators=(",", ":"))
 
 type _AttributeValue = str | int | float | bool | list[str]
 type _EntityRow = list[str | list[str] | dict[str, _AttributeValue] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryLimit:
+    """Describe only data omitted by the inventory size limit."""
+
+    limit_bytes: int
+    used_bytes: int
+    base_bytes: int
+    omitted_entities: int = 0
+    omitted_option_lists: int = 0
+    omitted_attributes: int = 0
+
+    def as_dict(self) -> dict[str, int]:
+        return asdict(self)
+
+    @property
+    def omitted_items(self) -> int:
+        return self.omitted_entities + self.omitted_option_lists + self.omitted_attributes
+
+
+@dataclass(frozen=True, slots=True)
+class AssistSnapshot:
+    text: str = ""
+    limit: InventoryLimit | None = None
 
 _MEASUREMENT = ("unit_of_measurement", "device_class")
 _NUMBER_ATTRIBUTES = ("unit_of_measurement", "min", "max", "step")
@@ -107,10 +133,11 @@ def _attribute_value(value: object) -> _AttributeValue | None:
 
 def _add_attributes(
     row: _EntityRow, source: Mapping[str, object], names: tuple[str, ...], remaining: int
-) -> int:
+) -> tuple[int, int]:
     """Fit attributes one at a time, keeping lists intact."""
     last = row[-1]
     attributes = last if isinstance(last, dict) else {}
+    omitted = 0
     for name in names:
         if (value := _attribute_value(source.get(name))) is None:
             continue
@@ -121,7 +148,9 @@ def _add_attributes(
                 row.append(attributes)
             attributes[name] = value
             remaining -= size
-    return remaining
+        else:
+            omitted += 1
+    return remaining, omitted
 
 
 @callback
@@ -131,9 +160,22 @@ def async_assist_snapshot(
     for_conversation: bool = False,
     can_read: Callable[[str], bool] | None = None,
 ) -> str:
+    """Return the text that will be sent to the model."""
+    return async_assist_snapshot_info(
+        hass, for_conversation=for_conversation, can_read=can_read
+    ).text
+
+
+@callback
+def async_assist_snapshot_info(
+    hass: HomeAssistant,
+    *,
+    for_conversation: bool = False,
+    can_read: Callable[[str], bool] | None = None,
+) -> AssistSnapshot:
     """Return a compact snapshot of Assist-exposed entities, grouped by area."""
     if (exposed_entities := hass.data.get(DATA_EXPOSED_ENTITIES)) is None:
-        return ""
+        return AssistSnapshot()
     area_registry = ar.async_get(hass)
     entity_registry = er.async_get(hass)
     entities_by_area: dict[str | None, list[_EntityRow]] = {}
@@ -179,7 +221,7 @@ def async_assist_snapshot(
             sources.append((entity_id, row, state.domain, state.attributes))
 
     if not entities_by_area:
-        return ""
+        return AssistSnapshot()
 
     rooms = []
     for area_id, entities in entities_by_area.items():
@@ -196,23 +238,40 @@ def async_assist_snapshot(
         f"Home Assistant Assist inventory captured at the start of this {scope}. "
         f"{_SNAPSHOT_GUIDANCE}\n"
     )
-    remaining = _MAX_SNAPSHOT_BYTES - len(header.encode()) - len(data.encode())
+    base_bytes = len(header.encode()) + len(data.encode())
+    remaining = _MAX_SNAPSHOT_BYTES - base_bytes
     if remaining < 0:
         LOGGER.warning("The Assist inventory is too large to preload")
-        return ""
+        return AssistSnapshot(limit=InventoryLimit(
+            _MAX_SNAPSHOT_BYTES, 0, base_bytes,
+            omitted_entities=sum(len(entities) for entities in entities_by_area.values()),
+        ))
 
     # A large option list should not displace entity states or become a partial list.
     initial_remaining = remaining
+    omitted_option_lists = 0
+    omitted_attributes = 0
     for _, row, options in sorted(select_options, key=lambda select: select[0]):
         size = 1 + len(_compact_json(options).encode())  # Includes the separating comma.
         if size <= remaining:
             row.append(options)
             remaining -= size
+        else:
+            omitted_option_lists += 1
 
     sources.sort(key=lambda source: source[0])
     for allowlist in (_STATE_ATTRIBUTES, _CAPABILITY_ATTRIBUTES, _EFFECT_ATTRIBUTES):
         for _, row, domain, source in sources:
             if names := allowlist.get(domain):
-                remaining = _add_attributes(row, source, names, remaining)
+                remaining, omitted = _add_attributes(row, source, names, remaining)
+                omitted_attributes += omitted
 
-    return header + (_compact_json(rooms) if remaining < initial_remaining else data)
+    limit = None
+    if omitted_option_lists or omitted_attributes:
+        limit = InventoryLimit(
+            _MAX_SNAPSHOT_BYTES, _MAX_SNAPSHOT_BYTES - remaining, base_bytes,
+            omitted_option_lists=omitted_option_lists, omitted_attributes=omitted_attributes,
+        )
+    return AssistSnapshot(
+        header + (_compact_json(rooms) if remaining < initial_remaining else data), limit
+    )

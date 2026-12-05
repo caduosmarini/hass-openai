@@ -66,7 +66,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.helpers.typing import VolDictType
 
 from . import create_client, get_base_url
-from .assist_snapshot import async_assist_snapshot
+from .assist_snapshot import AssistSnapshot, async_assist_snapshot_info
 from .const import (
     CONF_AREA_INSTRUCTIONS,
     CONF_BASE_URL,
@@ -787,6 +787,10 @@ class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
         placeholders = {
             "instruction_tokens": str(instruction_tokens),
             "assist_tokens": str(assist_tokens),
+            "inventory_omitted": (
+                f"⚠ {context.inventory_limit.omitted_items}"
+                if context.inventory_limit is not None else "0"
+            ),
             "echo_prompt_tokens": "—",
             "echo_tool_tokens": "—",
         }
@@ -1013,16 +1017,19 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
             except TemplateError:
                 instructions = prompt or llm.DEFAULT_INSTRUCTIONS_PROMPT
             inventory = (
-                async_assist_snapshot(self.hass, for_conversation=True)
+                async_assist_snapshot_info(self.hass, for_conversation=True)
                 if options.get(CONF_PRELOAD_ASSIST_ENTITIES)
-                else ""
+                else AssistSnapshot()
             )
             instruction_tokens = estimate_text_tokens(instructions)
-            assist_tokens = estimate_text_tokens(inventory)
+            assist_tokens = estimate_text_tokens(inventory.text)
             placeholders = {
                 "startup_tokens": str(instruction_tokens + assist_tokens),
                 "instruction_tokens": str(instruction_tokens),
                 "assist_tokens": str(assist_tokens),
+                "inventory_omitted": (
+                    f"⚠ {inventory.limit.omitted_items}" if inventory.limit is not None else "0"
+                ),
             }
 
         return self.async_show_form(

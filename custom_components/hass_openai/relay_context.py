@@ -12,7 +12,7 @@ from homeassistant.exceptions import TemplateError
 from homeassistant.helpers import template
 from homeassistant.util.hass_dict import HassKey
 
-from .assist_snapshot import async_assist_snapshot
+from .assist_snapshot import AssistSnapshot, InventoryLimit, async_assist_snapshot_info
 from .const import (
     CONF_PRELOAD_ASSIST_ENTITIES,
     CONF_VERBOSITY,
@@ -28,6 +28,7 @@ class RelayContext:
 
     instructions: str
     assist_inventory: str
+    inventory_limit: InventoryLimit | None = None
 
     @property
     def text(self) -> str:
@@ -97,8 +98,8 @@ def async_relay_context(
         filter(None, (general.strip(), verbosity, origin))
     )
     inventory = (
-        async_assist_snapshot(hass)
+        async_assist_snapshot_info(hass)
         if options.get(CONF_PRELOAD_ASSIST_ENTITIES, False)
-        else ""
+        else AssistSnapshot()
     )
-    return RelayContext(instructions, inventory)
+    return RelayContext(instructions, inventory.text, inventory.limit)

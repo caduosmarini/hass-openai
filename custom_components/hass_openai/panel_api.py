@@ -37,7 +37,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import llm, template
 
-from .assist_snapshot import async_assist_snapshot
+from .assist_snapshot import AssistSnapshot, async_assist_snapshot_info
 from .const import (
     CONF_AREA_INSTRUCTIONS,
     CONF_CHAT_MODEL,
@@ -663,13 +663,13 @@ async def _async_conversation_preview(
     origin = async_origin_instructions(hass, options, device_id)
     combined_instructions = "\n\n".join(filter(None, (instructions, origin)))
     inventory = (
-        async_assist_snapshot(
+        async_assist_snapshot_info(
             hass,
             for_conversation=True,
             can_read=partial(user.permissions.check_entity, key=POLICY_READ),
         )
         if options.get(CONF_PRELOAD_ASSIST_ENTITIES)
-        else ""
+        else AssistSnapshot()
     )
     shortcuts = options.get(CONF_CONVERSATION_SHORTCUTS, {})
     routes = async_eligible_shortcuts(hass, shortcuts, device_id, _llm_apis(options))
@@ -687,17 +687,19 @@ async def _async_conversation_preview(
     )
     result = {
         "instruction_tokens": estimate_text_tokens(combined_instructions),
-        "assist_tokens": estimate_text_tokens(inventory),
+        "assist_tokens": estimate_text_tokens(inventory.text),
         "eligible_shortcuts": [_shortcut_display(route) for route in classifiable],
         "exact_shortcuts": [_shortcut_display(route) for route in matches],
         "local_time_match": local_time_match,
     }
+    if inventory.limit is not None:
+        result["inventory_limit"] = inventory.limit.as_dict()
     if music_shortcut is not None:
         action, player = music_shortcut
         result["local_music_shortcut"] = {"name": action.label, "entity_id": player.entity_id}
     elif text and text.strip() and not matches and not local_time_match:
         result["decisions"] = await _async_classify_preview(
-            hass, entry, options, classifiable, device_id, text, instructions, origin, inventory
+            hass, entry, options, classifiable, device_id, text, instructions, origin, inventory.text
         )
     return result
 
@@ -713,6 +715,8 @@ def _async_relay_preview(
         "eligible_shortcuts": [],
         "exact_shortcuts": [],
     }
+    if context.inventory_limit is not None:
+        result["inventory_limit"] = context.inventory_limit.as_dict()
     if (
         echo := hass.data.get(DATA_ECHO_CONTEXT_ESTIMATES, {}).get(subentry_id)
     ) is not None:

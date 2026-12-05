@@ -253,6 +253,8 @@ const STYLE = `
   .numbers { display: grid; grid-template-columns: 1fr auto; gap: 7px 16px; max-width: 52ch; }
   .numbers dd { text-align: right; font-variant-numeric: tabular-nums; }
   .numbers .total { font-weight: 650; }
+  .token-limit { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px; }
+  .token-limit strong { display: block; margin-bottom: 2px; }
   .footer {
     position: sticky; bottom: 0; display: flex; gap: 10px; justify-content: space-between;
     align-items: center; padding: 12px 0; background: var(--background);
@@ -1441,11 +1443,26 @@ class HassOpenAIPanel extends HTMLElement {
     if (this._profile.type === "realtime_relay") rows.push(
       ["Prompt do Echo na última sessão", data.echo_prompt_tokens],
       ["Ferramentas do Echo na última sessão", data.echo_tool_tokens]);
-    return el("dl", {class: "numbers"}, rows.flatMap(([label, value], index) => [
+    const numbers = el("dl", {class: "numbers"}, rows.flatMap(([label, value], index) => [
       el("dt", {class: index === 0 ? "total" : ""}, label),
       el("dd", {class: index === 0 ? "total" : ""}, typeof value === "number"
         ? new Intl.NumberFormat("pt-BR").format(value) : (value ?? "—")),
     ]));
+    const limit = data.inventory_limit;
+    if (!limit) return numbers;
+    const number = new Intl.NumberFormat("pt-BR", {maximumFractionDigits: 1});
+    const size = (bytes) => `${number.format(bytes / 1024)} KiB`;
+    const omitted = [
+      limit.omitted_option_lists
+        ? `${number.format(limit.omitted_option_lists)} ${limit.omitted_option_lists === 1 ? "lista" : "listas"} de opções` : null,
+      limit.omitted_attributes
+        ? `${number.format(limit.omitted_attributes)} ${limit.omitted_attributes === 1 ? "atributo" : "atributos"}` : null,
+    ].filter(Boolean).join(" e ");
+    const message = limit.omitted_entities
+      ? `Os dados básicos ocupam ${size(limit.base_bytes)} e passam do limite de ${size(limit.limit_bytes)}. O inventário inteiro ficou fora da estimativa.`
+      : `O inventário usou ${size(limit.used_bytes)} do limite de ${size(limit.limit_bytes)}. A estimativa exclui ${omitted} por falta de espaço.`;
+    return el("div", {}, numbers, el("div", {class: "token-limit"},
+      el("strong", {}, "Limite do inventário do Assist"), el("p", {}, message)));
   }
 
   _relay() {
