@@ -1378,7 +1378,7 @@ class HassOpenAIPanel extends HTMLElement {
     const result = el("div", {class: "result", "aria-live": "polite"});
     this._previewArea = result;
     return this._section(shortcuts ? "Testar uma frase" : "Estimativa de tokens",
-      shortcuts ? "O teste verifica os atalhos locais e chama o Decisions se necessário. Usa o rascunho e a origem selecionada. Nenhuma ação é executada."
+      shortcuts ? "O teste usa o rascunho, as instruções do agente e a origem selecionada para verificar atalhos locais ou consultar o Decisions. Nenhuma ação é executada."
         : "A prévia usa o rascunho e estima um token a cada quatro caracteres. Ferramentas e mensagens da conversa podem aumentar o total.",
       el("div", {class: "grid"},
         pickDevice("Dispositivo de origem para a prévia", device, this._deviceChoices,
@@ -1445,6 +1445,8 @@ class HassOpenAIPanel extends HTMLElement {
       ? new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1}).format(decision.group_probability)
       : "";
     return el("div", {}, matches("Frases exatas", exact),
+      response.origin_without_area ? el("p", {},
+        "O dispositivo de origem está sem cômodo no Home Assistant. Atalhos restritos a um cômodo só entram se também estiverem vinculados a esse dispositivo.") : null,
       matches("Atalhos disponíveis para essa origem", response.eligible_shortcuts ?? []),
       decision ? el("div", {}, el("h3", {}, "Decisions"),
         decision.calls ? el("p", {}, decision.calls === 1 ? "1 chamada" : `${decision.calls} chamadas`) : null,

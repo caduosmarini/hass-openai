@@ -101,7 +101,11 @@ from .conversation_history import (
 )
 from .decision_routes import DecisionRoute, async_eligible_decision_routes, decision_routes
 from .decisions import async_evaluate_questions, conversation_questions
-from .instructions import async_conversation_instructions, async_origin_instructions
+from .instructions import (
+    async_conversation_instructions,
+    async_origin_area_id,
+    async_origin_instructions,
+)
 from .realtime_settings import is_realtime_model, realtime_transcription_language
 from .relay_context import (
     DATA_ECHO_CONTEXT_ESTIMATES,
@@ -636,6 +640,7 @@ async def _async_classify_preview(
     result = await async_route_request(
         text, shortcuts, evaluate, custom=routes,
         custom_instructions=settings.get("instructions", ""), custom_evidence=evidence,
+        shortcut_instructions="\n\n".join(filter(None, (instructions, origin))),
     )
     route = result.route
     status = "error" if failed else "fallback"
@@ -714,6 +719,8 @@ async def _async_conversation_preview(
         "exact_shortcuts": [_shortcut_display(route) for route in matches],
         "local_time_match": local_time_match,
     }
+    if device_id and async_origin_area_id(hass, device_id) is None:
+        result["origin_without_area"] = True
     if inventory.limit is not None:
         result["inventory_limit"] = inventory.limit.as_dict()
     if music_shortcut is not None:

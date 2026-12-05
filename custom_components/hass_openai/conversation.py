@@ -373,6 +373,9 @@ class OpenAIConversationEntity(
             custom=routes,
             custom_instructions=settings["instructions"],
             custom_evidence=evidence,
+            shortcut_instructions=(
+                await self._async_shortcut_instructions(user_input) if shortcuts else ""
+            ),
             on_triage=partial(self._record_triage, trace) if trace else None,
         )
         self._record_decision(trace, result)
@@ -539,6 +542,7 @@ class OpenAIConversationEntity(
             shortcuts,
             self._routing_evaluator(trace),
             prompt_questions=prompt_questions if combine_questions else None,
+            shortcut_instructions=await self._async_shortcut_instructions(user_input),
             on_triage=partial(self._record_triage, trace) if trace else None,
         )
         self._record_decision(trace, result)
@@ -555,6 +559,22 @@ class OpenAIConversationEntity(
             else None
         )
         return response, decisions, False
+
+    async def _async_shortcut_instructions(
+        self, user_input: conversation.ConversationInput
+    ) -> str:
+        """Render the pre-prompt and origin rules for shortcut classification."""
+        options = self.subentry.data
+        user_id = user_input.context.user_id
+        user = await self.hass.auth.async_get_user(user_id) if user_id else None
+        instructions = self._render_instructions(
+            options.get(CONF_PROMPT) or llm.DEFAULT_INSTRUCTIONS_PROMPT,
+            user_input.as_llm_context(DOMAIN),
+            {},
+            user.name if user is not None else None,
+        )
+        origin = async_origin_instructions(self.hass, options, user_input.device_id)
+        return "\n\n".join(filter(None, (instructions, origin)))
 
     def _render_instructions(
         self,
