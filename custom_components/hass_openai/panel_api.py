@@ -1,5 +1,6 @@
 """Admin-only editing and local previews for the Hass OpenAI panel."""
 
+import asyncio
 import json
 from collections import defaultdict, deque
 from collections.abc import Mapping
@@ -12,7 +13,7 @@ from typing import Any
 
 import probatio
 from homeassistant.auth.permissions.const import POLICY_READ
-from homeassistant.components import conversation, websocket_api
+from homeassistant.components import ai_task, conversation, websocket_api
 from homeassistant.components.input_select.const import DOMAIN as INPUT_SELECT
 from homeassistant.components.select.const import ATTR_OPTIONS
 from homeassistant.components.sensor import DOMAIN as SENSOR
@@ -29,7 +30,7 @@ from homeassistant.const import (
     CONF_PROMPT,
 )
 from homeassistant.core import Context, HomeAssistant, callback
-from homeassistant.exceptions import TemplateError
+from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import llm, template
@@ -76,6 +77,7 @@ from .const import (
     REALTIME_RELAY_VERBOSITY_INSTRUCTIONS,
     REALTIME_RELAY_VOICES,
     REALTIME_TTS_MAX_SPEED,
+    RECOMMENDED_DECISION_MODEL,
 )
 from .conversation_shortcuts import (
     ConversationShortcut,
@@ -84,14 +86,22 @@ from .conversation_shortcuts import (
     exact_shortcuts,
     matches_local_time,
 )
-from .decision_routes import decision_routes
-from .decisions import conversation_questions
+from .decision_routes import async_eligible_decision_routes, decision_routes
+from .decisions import async_evaluate_questions, conversation_questions
 from .instructions import async_conversation_instructions, async_origin_instructions
 from .realtime_settings import is_realtime_model, realtime_transcription_language
 from .relay_context import (
     DATA_ECHO_CONTEXT_ESTIMATES,
     async_relay_context,
     estimate_text_tokens,
+)
+from .routing_choices import (
+    FALLBACK_CHOICE,
+    ROUTE_QUESTION,
+    SHORTCUT_QUESTION,
+    accepted_choice,
+    route_question,
+    shortcut_question,
 )
 
 _REVISION_KEY = token_bytes(32)
@@ -504,10 +514,82 @@ def _shortcut_display(route: ConversationShortcut) -> dict[str, Any]:
     }
 
 
-@callback
-def _async_conversation_preview(
+async def _async_classify_preview(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    options: dict[str, Any],
+    shortcuts: tuple[ConversationShortcut, ...],
+    device_id: str | None,
+    text: str,
+    instructions: str,
+    origin: str,
+    inventory: str,
+) -> dict[str, Any]:
+    settings = options.get(CONF_CONVERSATION_ROUTES, {})
+    routes = async_eligible_decision_routes(hass, settings, device_id, _llm_apis(options))
+    evidence = text
+    if routes:
+        name = ROUTE_QUESTION
+        choices = {f"option_{index}": route for index, route in enumerate(routes, 1)}
+        question = route_question(settings["instructions"], choices)
+        display = {
+            key: {"name": route.name, "kind": route.action, "entity_id": route.entity_id}
+            for key, route in choices.items()
+        }
+        if settings.get("include_context", True):
+            evidence = json.dumps(
+                {
+                    "agent_prompt": "\n\n".join(filter(None, (instructions, inventory))),
+                    "origin_instructions": origin,
+                    "history": [],
+                    "request": text,
+                },
+                ensure_ascii=False,
+            )
+    elif shortcuts:
+        name = SHORTCUT_QUESTION
+        shortcut_choices = {
+            f"shortcut_{index}": route for index, route in enumerate(shortcuts, 1)
+        }
+        question = shortcut_question(shortcut_choices)
+        display = {key: _shortcut_display(route) for key, route in shortcut_choices.items()}
+    else:
+        return {"status": "no_options"}
+
+    if (client := getattr(entry, "runtime_data", None)) is None:
+        return {"status": "unavailable"}
+    try:
+        async with asyncio.timeout(3):
+            answers = await async_evaluate_questions(
+                client.with_options(max_retries=0),
+                RECOMMENDED_DECISION_MODEL,
+                evidence,
+                {name: question},
+                skip_refusals=True,
+            )
+    except (HomeAssistantError, TimeoutError):
+        return {"status": "error"}
+
+    answer = answers.get(name)
+    if not isinstance(answer, ai_task.ChoiceAnswer):
+        return {"status": "fallback"}
+    selection = display.get(answer.choice)
+    if answer.choice == FALLBACK_CHOICE:
+        selection = {"name": "Seguir para conversa", "kind": "llm"}
+    choice = accepted_choice(answer)
+    selected = choice is not None and choice in display and display[choice]["kind"] != "llm"
+    probability = answer.probabilities.get(answer.choice)
+    return {
+        "status": "selected" if selected else "fallback",
+        "selection": selection,
+        "probability": probability if probability is not None and 0 <= probability <= 1 else None,
+    }
+
+
+async def _async_conversation_preview(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
+    entry: ConfigEntry,
     options: dict[str, Any],
     device_id: str | None,
     text: str | None,
@@ -530,7 +612,7 @@ def _async_conversation_preview(
             hass, None, llm_context=context, user_name=user.name
         )
     origin = async_origin_instructions(hass, options, device_id)
-    instructions = "\n\n".join(filter(None, (instructions, origin)))
+    combined_instructions = "\n\n".join(filter(None, (instructions, origin)))
     inventory = (
         async_assist_snapshot(
             hass,
@@ -542,15 +624,20 @@ def _async_conversation_preview(
     )
     shortcuts = options.get(CONF_CONVERSATION_SHORTCUTS, {})
     routes = async_eligible_shortcuts(hass, shortcuts, device_id, _llm_apis(options))
-    return {
-        "instruction_tokens": estimate_text_tokens(instructions),
+    matches = exact_shortcuts(routes, text or "")
+    local_time_match = not matches and matches_local_time(shortcuts, text or "")
+    result = {
+        "instruction_tokens": estimate_text_tokens(combined_instructions),
         "assist_tokens": estimate_text_tokens(inventory),
         "eligible_shortcuts": [_shortcut_display(route) for route in routes],
-        "exact_shortcuts": [
-            _shortcut_display(route) for route in exact_shortcuts(routes, text or "")
-        ],
-        "local_time_match": matches_local_time(shortcuts, text or ""),
+        "exact_shortcuts": [_shortcut_display(route) for route in matches],
+        "local_time_match": local_time_match,
     }
+    if text and text.strip() and not matches and not local_time_match:
+        result["decisions"] = await _async_classify_preview(
+            hass, entry, options, routes, device_id, text, instructions, origin, inventory
+        )
+    return result
 
 
 @callback
@@ -582,13 +669,14 @@ def _async_relay_preview(
     }
 )
 @websocket_api.require_admin
-def _async_preview(
+@websocket_api.async_response
+async def _async_preview(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     if (profile := _async_get_profile(hass, msg)) is None:
         connection.send_error(msg["id"], "not_found", "Profile not found.")
         return
-    _, subentry = profile
+    entry, subentry = profile
     try:
         settings = _async_merge_settings(hass, subentry, msg["settings"])
         device_id = msg.get("device_id", settings.get(CONF_DEVICE_ID))
@@ -596,8 +684,8 @@ def _async_preview(
             settings[CONF_DEVICE_ID] = device_id
             result = _async_relay_preview(hass, settings, subentry.subentry_id)
         else:
-            result = _async_conversation_preview(
-                hass, connection, settings, device_id, msg.get("text")
+            result = await _async_conversation_preview(
+                hass, connection, entry, settings, device_id, msg.get("text")
             )
     except probatio.Invalid:
         connection.send_error(msg["id"], "invalid_settings", "Invalid setting value.")

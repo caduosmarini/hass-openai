@@ -23,7 +23,7 @@ O domínio `hass_openai` permite instalar a integração ao lado da oficial. As 
 
 Administradores podem abrir **OpenAI Personalizado** na barra lateral e escolher a conta e o agente de conversa ou relay que desejam editar. Para adicionar uma conta, agente ou relay, use **Configurações → Dispositivos e serviços**.
 
-- **Atalhos de conversa** edita hora local, temperatura e cenas. A prévia mostra quais atalhos correspondem à origem e à frase exata. As ações continuam no fluxo normal do Assist.
+- **Atalhos de conversa** edita hora local, temperatura e cenas. **Testar frase** verifica os atalhos locais e, se necessário, consulta o Decisions com a origem e o rascunho. A prévia não usa o histórico da conversa nem executa ações.
 - Em **Decisões com ações**, escreva a pergunta que o Decisions vai avaliar e cadastre as opções. Cada opção pode responder com um texto pronto, executar um script exposto ao Assist ou encaminhar à conversa normal. Por padrão, a classificação recebe a fala atual, o prompt renderizado do agente e as mensagens de texto da conversa. Desative **Incluir contexto da conversa** para enviar somente a fala atual como entrada da decisão. O Decisions recebe apenas as opções aplicáveis à origem. Scripts exigem **Controle de dispositivos**.
 - **Prompts** edita as instruções gerais e as regras por cômodo ou dispositivo.
 - **Inventário e tokens** ativa o inventário exposto ao Assist e estima os tokens das configurações em edição.

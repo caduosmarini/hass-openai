@@ -71,6 +71,7 @@ const STYLE = `
   .region + .region { border-top: 1px solid var(--rule); }
   .region p, small { color: var(--muted); }
   .region h2 + p { margin-top: 4px; }
+  .prompt-region > div:first-child { border-inline-start: 3px solid var(--accent); padding-inline-start: 10px; }
   .row {
     display: grid; gap: 12px; border-top: 1px solid var(--rule);
     padding-top: 14px; min-width: 0;
@@ -86,8 +87,82 @@ const STYLE = `
     border-radius: 5px; padding: 9px 10px; min-height: 42px;
   }
   textarea { resize: vertical; min-height: 85px; }
-  textarea.prompt {
-    min-height: 190px; font-family: ui-monospace, Consolas, monospace; font-size: 13px;
+  .prompt-editor {
+    --gutter: 46px;
+    --editor-bg: var(--primary-background-color, #f5f7f8);
+    --editor-heading: #075e69;
+    --editor-marker: #087178;
+    --editor-keyword: #823796;
+    --editor-string: #3c631b;
+    min-width: 0; background: var(--editor-bg);
+    border: 1px solid var(--field-line); border-radius: 8px;
+  }
+  :host([dark]) .prompt-editor {
+    --editor-heading: #78e5e5;
+    --editor-marker: #62e8dc;
+    --editor-keyword: #e0a9ef;
+    --editor-string: #b1e984;
+  }
+  .prompt-toolbar {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 6px 12px; padding: 9px 14px; background: var(--surface);
+    border-bottom: 1px solid var(--rule);
+    border-radius: 7px 7px 0 0;
+  }
+  .prompt-toolbar > label { font-weight: 650; }
+  .prompt-toolbar .toggle { align-items: center; }
+  .prompt-language {
+    border: 1px solid var(--rule); border-radius: 5px; padding: 0 8px;
+    color: var(--editor-marker); font-weight: 600;
+  }
+  .prompt-editor:focus-within { border-color: var(--accent); }
+  .prompt-body { position: relative; }
+  .prompt-body .prompt-code, .prompt-body textarea.prompt-input {
+    width: 100%; margin: 0;
+    border: 0; border-radius: 0; padding: 12px 14px 12px calc(var(--gutter) + 12px);
+    font: 400 clamp(13px, 1.12vw, 15px)/1.6 ui-monospace, Consolas, monospace;
+    font-variant-ligatures: none; letter-spacing: 0; tab-size: 4;
+    scrollbar-width: thin;
+    white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+  }
+  .prompt-body[data-nowrap] .prompt-code, .prompt-body[data-nowrap] textarea.prompt-input {
+    white-space: pre; overflow-wrap: normal; overflow-x: auto;
+  }
+  .prompt-code {
+    min-height: calc(4lh + 24px); overflow: hidden;
+    pointer-events: none; counter-reset: prompt-line;
+  }
+  .prompt-line { position: relative; min-height: 1lh; counter-increment: prompt-line; }
+  .prompt-line::before {
+    content: counter(prompt-line);
+    position: absolute; inset-block: 0; left: calc(-1 * (var(--gutter) + 12px));
+    transform: translateX(var(--prompt-scroll-x, 0px)); z-index: 1;
+    width: var(--gutter); padding-inline-end: 9px; text-align: right;
+    color: var(--muted); border-inline-end: 1px solid var(--rule); background: var(--editor-bg);
+  }
+  .prompt-heading { color: var(--editor-heading); }
+  .prompt-marker { color: var(--editor-marker); }
+  .prompt-keyword { color: var(--editor-keyword); }
+  .prompt-string { color: var(--editor-string); }
+  .prompt-body textarea.prompt-input {
+    position: absolute; inset: 0; height: 100%; min-height: 0; overflow: hidden;
+    resize: none; background: transparent; color: transparent; caret-color: var(--ink);
+  }
+  .prompt-input::selection { color: var(--ink); background: var(--rule); }
+  .prompt-body textarea.prompt-input:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .prompt-suggestions {
+    position: absolute; z-index: 2; width: min(370px, 100%); max-height: min(235px, 42vh);
+    overflow: auto; padding: 4px; border: 1px solid var(--field-line); border-radius: 8px;
+    background: var(--surface); box-shadow: 0 5px 18px #0003;
+  }
+  .prompt-suggestion { padding: 5px 9px; border-radius: 4px; cursor: pointer; }
+  .prompt-suggestion[aria-selected="true"], .prompt-suggestion:hover { background: var(--rule); }
+  .prompt-suggestion code, .prompt-suggestion small {
+    display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  @media (forced-colors: active) {
+    .prompt-code { visibility: hidden; }
+    .prompt-body textarea.prompt-input { color: CanvasText; }
   }
   button {
     color: var(--ink); background: var(--surface); border: 1px solid var(--field-line);
@@ -166,6 +241,266 @@ function editText(label, value, change, {multiline, className, help, ...props} =
   });
   input.value = value ?? "";
   return field(label, input, help);
+}
+
+const PROMPT_PART = /(^[ \t]*#{1,6}[ \t]+[^\n]*)|(\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\})/gm;
+const JINJA_TOKEN = /(\{\{|\}\}|\{%[-+]?|[-+]?%\}|\{#|#\})|('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|\b(and|else|elif|endfor|endif|endmacro|endset|for|if|in|is|macro|none|not|or|set|true|false)\b/g;
+
+function highlightPrompt(target, value) {
+  const content = document.createDocumentFragment();
+  let line = el("div", {class: "prompt-line"});
+  content.append(line);
+  const append = (text, style) => {
+    text.split("\n").forEach((part, index) => {
+      if (index) {
+        line = el("div", {class: "prompt-line"});
+        content.append(line);
+      }
+      if (part) line.append(style ? el("span", {class: style}, part) : part);
+    });
+  };
+  let end = 0;
+  for (const part of value.matchAll(PROMPT_PART)) {
+    append(value.slice(end, part.index));
+    end = part.index + part[0].length;
+    if (part[1]) {
+      append(part[0], "prompt-heading");
+      continue;
+    }
+    let cursor = 0;
+    for (const token of part[0].matchAll(JINJA_TOKEN)) {
+      append(part[0].slice(cursor, token.index));
+      append(token[0], token[1] ? "prompt-marker" : token[2] ? "prompt-string" : "prompt-keyword");
+      cursor = token.index + token[0].length;
+    }
+    append(part[0].slice(cursor));
+  }
+  append(value.slice(end));
+  target.replaceChildren(content);
+}
+
+const PROMPT_FUNCTIONS = [
+  ["states", "Estado de uma entidade"],
+  ["state_attr", "Atributo de uma entidade"],
+  ["is_state", "Verifica o estado"],
+  ["is_state_attr", "Verifica um atributo"],
+  ["has_value", "Verifica se o estado está disponível"],
+  ["now", "Data e hora locais"],
+  ["utcnow", "Data e hora em UTC"],
+  ["today_at", "Horário de hoje"],
+  ["as_timestamp", "Converte para timestamp"],
+  ["as_datetime", "Converte para data e hora"],
+  ["expand", "Expande grupos de entidades"],
+  ["area_id", "ID do cômodo"],
+  ["area_name", "Nome do cômodo"],
+  ["area_entities", "Entidades de um cômodo"],
+  ["device_id", "ID do dispositivo"],
+  ["device_entities", "Entidades de um dispositivo"],
+  ["label_entities", "Entidades com um rótulo"],
+  ["integration_entities", "Entidades de uma integração"],
+];
+const PROMPT_FILTERS = [
+  ["round", "Arredonda um número"],
+  ["int", "Converte para inteiro"],
+  ["float", "Converte para decimal"],
+  ["default", "Usa um valor padrão"],
+  ["lower", "Texto em minúsculas"],
+  ["upper", "Texto em maiúsculas"],
+  ["trim", "Remove espaços nas pontas"],
+  ["replace", "Substitui texto"],
+  ["list", "Converte para lista"],
+  ["count", "Conta itens"],
+  ["join", "Junta itens em um texto"],
+  ["map", "Transforma cada item"],
+  ["selectattr", "Seleciona itens por atributo"],
+  ["rejectattr", "Exclui itens por atributo"],
+  ["sort", "Ordena itens"],
+];
+
+function promptCompletion(input, manual) {
+  if (input.selectionStart !== input.selectionEnd) return null;
+  const end = input.selectionStart;
+  const before = input.value.slice(0, end);
+  const after = input.value.slice(end);
+  const opening = Math.max(before.lastIndexOf("{{"), before.lastIndexOf("{%"));
+  const expression = opening > Math.max(before.lastIndexOf("}}"), before.lastIndexOf("%}"),
+    before.lastIndexOf("{#")) ? before.slice(opening + 2) : null;
+  const strings = expression?.match(/"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?/g);
+  const last = strings?.at(-1);
+  const quote = last && !/^(["'])(?:\\.|(?!\1)[^\\])*\1$/.test(last) ? last[0] : "";
+  const token = before.match(/[\w.]+$/)?.[0] ?? "";
+  const beforeToken = expression?.slice(0, expression.length - (quote ? last.length : token.length)) ?? "";
+  const inEntityArgument = /\b(?:states|state_attr|is_state|is_state_attr|has_value|expand)\(\s*$/;
+  if (quote || /^\w+\./.test(token) || inEntityArgument.test(beforeToken)
+      || (manual && expression === null)) {
+    const query = quote ? last.slice(1) : token.replace(/^states\./, "");
+    if (!query && !token && !manual && !inEntityArgument.test(beforeToken)) return null;
+    const suffix = after.match(query.includes(".") ? /^\w*/ : /^(?:\w*\.)?\w*/)[0];
+    const start = end - query.length;
+    const needsQuotes = !quote && inEntityArgument.test(before.slice(0, start));
+    return {query, kind: "entity", start, end: end + suffix.length, needsQuotes};
+  }
+  const filter = /\|\s*$/.test(beforeToken);
+  if (expression === null || (!manual && !token && !filter)) return null;
+  return {
+    query: token,
+    kind: filter ? "filter" : "function",
+    start: end - token.length,
+    end: end + after.match(/^\w*/)[0].length,
+  };
+}
+
+function promptCaretRect(code, before) {
+  const lines = before.split("\n");
+  const line = code.children[lines.length - 1];
+  let offset = lines.at(-1).length;
+  const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (offset <= node.length) {
+      const range = document.createRange();
+      range.setStart(node, offset);
+      range.collapse(true);
+      return range.getBoundingClientRect();
+    }
+    offset -= node.length;
+  }
+  return line.getBoundingClientRect();
+}
+
+const promptSearchText = (value) => value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+
+function promptAutocomplete(input, code, body, getStates) {
+  const list = el("div", {id: "prompt-suggestions", class: "prompt-suggestions",
+    role: "listbox", "aria-label": "Sugestões para o prompt", hidden: true});
+  body.append(list);
+  let completion;
+  let options = [];
+  let active = 0;
+
+  const close = () => {
+    list.hidden = true;
+    input.removeAttribute("aria-activedescendant");
+  };
+  const select = (index) => {
+    list.children[active]?.setAttribute("aria-selected", "false");
+    active = index;
+    const row = list.children[active];
+    row.setAttribute("aria-selected", "true");
+    input.setAttribute("aria-activedescendant", row.id);
+    const top = row.offsetTop;
+    const bottom = top + row.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  };
+  const commit = (index) => {
+    const {name} = options[index];
+    const {start, end, kind, needsQuotes} = completion;
+    const addParens = kind === "function" && !/^\s*\(/.test(input.value.slice(end));
+    const text = addParens ? name + "()" : needsQuotes ? "'" + name + "'" : name;
+    input.setRangeText(text, start, end);
+    const caret = start + text.length - Number(addParens);
+    input.setSelectionRange(caret, caret);
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+    close();
+  };
+  const position = () => {
+    if (list.hidden) return;
+    const caret = promptCaretRect(code, input.value.slice(0, input.selectionStart));
+    const bounds = body.getBoundingClientRect();
+    const left = Math.max(0, Math.min(caret.left - bounds.left, bounds.width - list.offsetWidth));
+    const height = list.offsetHeight;
+    const above = caret.bottom + height > window.innerHeight && caret.top >= height;
+    list.style.left = left + "px";
+    list.style.top = ((above ? caret.top - height : caret.bottom) - bounds.top) + "px";
+  };
+  const refresh = (manual = false) => {
+    completion = promptCompletion(input, manual);
+    if (!completion) return close();
+    const {kind, query} = completion;
+    const key = promptSearchText(query);
+    const matches = (value) => promptSearchText(value).includes(key);
+    const candidates = kind === "entity"
+      ? Object.entries(getStates()).map(([id, state]) => [id, state.attributes?.friendly_name ?? id])
+      : kind === "filter" ? PROMPT_FILTERS : PROMPT_FUNCTIONS;
+    options = candidates.filter(([name, detail]) => matches(name) || (kind === "entity" && matches(detail)))
+      .sort(([a], [b]) => Number(b.startsWith(key)) - Number(a.startsWith(key)))
+      .slice(0, 6).map(([name, detail]) => ({name, detail}));
+    if (!options.length) return close();
+    list.replaceChildren(...options.map(({name, detail}, index) =>
+      el("div", {class: "prompt-suggestion", id: "prompt-suggestion-" + index, role: "option",
+        "aria-selected": index === 0 ? "true" : "false",
+        onpointerdown: (event) => event.preventDefault(), onclick: () => commit(index)},
+      el("code", {}, kind === "function" ? name + "()" : name), el("small", {}, detail))));
+    active = 0;
+    list.hidden = false;
+    list.scrollTop = 0;
+    input.setAttribute("aria-activedescendant", list.children[0].id);
+    position();
+  };
+  input.addEventListener("input", (event) => { if (!event.isComposing) refresh(); });
+  input.addEventListener("compositionend", () => refresh());
+  input.addEventListener("click", close);
+  input.addEventListener("blur", close);
+  input.addEventListener("scroll", position);
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.ctrlKey && event.code === "Space") {
+      event.preventDefault();
+      refresh(true);
+      return;
+    }
+    if (list.hidden) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const offset = event.key === "ArrowDown" ? 1 : -1;
+      select((active + offset + options.length) % options.length);
+    } else if (event.key === "Escape" || event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
+      event.preventDefault();
+      if (event.key === "Escape") close();
+      else commit(active);
+    } else if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+      close();
+    }
+  });
+  return close;
+}
+
+function promptEditor(value, change, wrapped, changeWrap, getStates) {
+  const code = el("div", {class: "prompt-code", "aria-hidden": "true"});
+  const input = el("textarea", {
+    class: "prompt-input", id: "prompt-input", spellcheck: "false",
+    autocapitalize: "off", autocomplete: "off", "aria-autocomplete": "list",
+    "aria-controls": "prompt-suggestions",
+  });
+  const body = el("div", {class: "prompt-body"}, code, input);
+  const syncScroll = () => {
+    code.scrollLeft = input.scrollLeft;
+    code.style.setProperty("--prompt-scroll-x", `${code.scrollLeft}px`);
+  };
+  const setWrap = (enabled) => {
+    input.wrap = enabled ? "soft" : "off";
+    body.toggleAttribute("data-nowrap", !enabled);
+    syncScroll();
+  };
+  input.value = value ?? "";
+  highlightPrompt(code, input.value);
+  setWrap(wrapped);
+  input.addEventListener("scroll", syncScroll);
+  input.addEventListener("input", () => {
+    highlightPrompt(code, input.value);
+    syncScroll();
+    change(input.value);
+  });
+  const closeSuggestions = promptAutocomplete(input, code, body, getStates);
+  return el("div", {class: "prompt-editor"},
+    el("div", {class: "prompt-toolbar"}, el("label", {for: input.id}, "Prompt"),
+      el("div", {class: "bar"}, toggle("Quebrar linhas", wrapped, (enabled) => {
+        closeSuggestions();
+        setWrap(enabled);
+        changeWrap(enabled);
+      }), el("span", {class: "prompt-language"}, "Jinja"))),
+    body);
 }
 
 function selectControl(value, choices, change, {placeholder, keepMissing = true, ...props} = {}) {
@@ -642,13 +977,15 @@ class HassOpenAIPanel extends HTMLElement {
       region("Instruções gerais", relay
         ? "São aplicadas quando o Echo abre uma sessão. O campo aceita templates Jinja."
         : "São aplicadas aos pedidos deste agente. O campo aceita templates Jinja.",
-      editText("Prompt", this._draft.fields.prompt, (value) => this._update("prompt", value),
-        {multiline: true, className: "prompt", spellcheck: "false"})),
+      promptEditor(this._draft.fields.prompt, (value) => this._update("prompt", value),
+        this._promptWrap ?? true, (enabled) => { this._promptWrap = enabled; },
+        () => this._hass.states ?? {})),
       region("Por cômodo", "Acrescenta instruções de acordo com o cômodo do dispositivo de origem.",
         rules("area", "Cômodo", this._areaChoices)),
       region("Por dispositivo", "Acrescenta instruções do dispositivo depois das regras do cômodo.",
         rules("device", "Dispositivo", this._deviceChoices)),
     ];
+    panels[0].classList.add("prompt-region");
     if (!relay) {
       const key = "conversation_decisions";
       panels.push(region("Avaliar antes de responder", "Use cada resultado no prompt como decisao.nome_da_variavel.",
@@ -678,7 +1015,7 @@ class HassOpenAIPanel extends HTMLElement {
     const result = el("div", {class: "result", "aria-live": "polite"});
     this._previewArea = result;
     return region(shortcuts ? "Testar uma frase" : "Estimativa de tokens",
-      shortcuts ? "Veja os atalhos compatíveis com a origem e quais frases correspondem exatamente. O teste é local e somente leitura."
+      shortcuts ? "O teste verifica os atalhos locais e chama o Decisions se necessário. Usa o rascunho e a origem selecionada. Nenhuma ação é executada."
         : "A prévia usa o rascunho e estima um token a cada quatro caracteres. Ferramentas e mensagens da conversa podem aumentar o total.",
       el("div", {class: "grid"},
         pick("Dispositivo de origem para a prévia", device, this._deviceChoices,
@@ -688,7 +1025,15 @@ class HassOpenAIPanel extends HTMLElement {
           this._invalidatePreview();
         }) : null),
       el("div", {class: "bar"}, el("button", {
-        type: "button", onclick: () => this._preview(shortcuts),
+        type: "button", onclick: async (event) => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            await this._preview(shortcuts);
+          } finally {
+            button.disabled = false;
+          }
+        },
       }, shortcuts ? "Testar frase" : "Calcular prévia")), result);
   }
 
@@ -703,7 +1048,7 @@ class HassOpenAIPanel extends HTMLElement {
         : (profile.type === "realtime_relay" ? (this._draft.fields.device_id || null) : null),
     };
     if (shortcuts) request.text = this._testText;
-    this._previewArea.replaceChildren(el("p", {}, "Calculando prévia…"));
+    this._previewArea.replaceChildren(el("p", {}, shortcuts ? "Testando frase…" : "Calculando prévia…"));
     try {
       const response = await this._hass.callWS(request);
       if (serial !== this._previewSerial) return;
@@ -720,9 +1065,23 @@ class HassOpenAIPanel extends HTMLElement {
         item.name, item.entity_id ? " · " + item.entity_id : "", item.option ? " → " + item.option : "")))
       : el("p", {}, "Nenhum."));
     const exact = response.exact_shortcuts ?? [];
+    const decision = response.decisions;
+    const outcome = {
+      selected: "Opção que seria aplicada",
+      fallback: "Seguiria para a conversa normal.",
+      no_options: "Nenhuma opção do Decisions se aplica à origem escolhida.",
+      unavailable: "O cliente da OpenAI está indisponível.",
+      error: "O Decisions não respondeu ou o teste expirou.",
+    }[decision?.status];
+    const probability = typeof decision?.probability === "number"
+      ? new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1}).format(decision.probability)
+      : "";
     return el("div", {}, matches("Frases exatas",
       response.local_time_match ? [{name: "Hora local"}, ...exact] : exact),
-      matches("Atalhos disponíveis para essa origem", response.eligible_shortcuts ?? []));
+      matches("Atalhos disponíveis para essa origem", response.eligible_shortcuts ?? []),
+      decision ? el("div", {}, el("h3", {}, "Decisions"), el("p", {}, outcome ?? ""),
+        decision.selection ? el("p", {}, decision.selection.name,
+          probability ? ` · ${probability}` : "") : null) : null);
   }
 
   _previewTokens(data) {

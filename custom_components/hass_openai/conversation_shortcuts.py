@@ -83,6 +83,15 @@ _ENGLISH_TIME = frozenset(
     }
 )
 _TIME_SENTENCES = _PORTUGUESE_TIME | _ENGLISH_TIME
+# Keep these as fallbacks so an existing shortcut can still own the phrase.
+_PORTUGUESE_TIME_ALIASES = frozenset(
+    {
+        "quero saber a hora",
+        "quero saber a hora agora",
+        "quero saber que horas sao",
+        "quero saber que horas sao agora",
+    }
+)
 _TEMPERATURE_UNITS = {
     UnitOfTemperature.CELSIUS: "Celsius",
     UnitOfTemperature.FAHRENHEIT: "Fahrenheit",
@@ -265,7 +274,7 @@ def matches_local_time(settings: Mapping[str, object], text: str) -> bool:
     return bool(
         settings.get(CONF_SHORTCUTS_ENABLED, False)
         and settings.get(CONF_SHORTCUT_LOCAL_TIME, True)
-        and _normalize_sentence(text) in _TIME_SENTENCES
+        and _normalize_sentence(text) in (_TIME_SENTENCES | _PORTUGUESE_TIME_ALIASES)
     )
 
 
@@ -422,14 +431,14 @@ async def async_local_shortcut(
     if not text:
         return False, None
     matches = exact_shortcuts(routes, user_input.text)
-    local_time = matches_local_time(settings, text)
+    local_time = not matches and matches_local_time(settings, text)
     match_count = len(matches) + bool(local_time)
     if match_count != 1:
         return bool(match_count), None
     if matches:
         return True, await async_execute_shortcut(hass, user_input, matches[0])
 
-    portuguese = text in _PORTUGUESE_TIME
+    portuguese = text in (_PORTUGUESE_TIME | _PORTUGUESE_TIME_ALIASES)
     response = intent.IntentResponse("pt-BR" if portuguese else "en")
     response.response_type = intent.IntentResponseType.QUERY_ANSWER
     response.async_set_speech(_time_reply(portuguese))
