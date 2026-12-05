@@ -1,7 +1,7 @@
 """Conversation support for OpenAI."""
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from functools import partial
 import json
 import logging
@@ -31,7 +31,14 @@ from .const import (
     DOMAIN,
     RECOMMENDED_DECISION_MODEL,
 )
+from .conversation_history import (
+    ConversationTrace,
+    async_conversation_history,
+    history_limit,
+)
 from .conversation_shortcuts import (
+    ConversationShortcut,
+    async_classifiable_shortcuts,
     async_eligible_shortcuts,
     async_execute_shortcut,
     async_local_shortcut,
@@ -48,13 +55,7 @@ from .decisions import (
 )
 from .entity import OpenAIBaseLLMEntity
 from .instructions import async_conversation_instructions, async_origin_instructions
-from .routing_choices import (
-    ROUTE_QUESTION,
-    SHORTCUT_QUESTION,
-    accepted_choice,
-    route_question,
-    shortcut_question,
-)
+from .routing_choices import RoutingResult, async_route_request
 
 PARALLEL_UPDATES = 0
 _LOGGER = logging.getLogger(__name__)
@@ -152,6 +153,35 @@ class OpenAIConversationEntity(
         chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
         """Process the user input and call the API."""
+        if not history_limit(self.subentry.data):
+            return await self._async_process_message(user_input, chat_log)
+        trace = ConversationTrace(user_input.text, user_input.device_id)
+        status = "cancelled"
+        response = ""
+        try:
+            result = await self._async_process_message(user_input, chat_log, trace)
+            status = "error" if result.response.error_code is not None else "ok"
+            response = result.response.speech.get("plain", {}).get("speech", "")
+            return result
+        except Exception as err:
+            status = "error"
+            trace.step("error", error=type(err).__name__)
+            raise
+        finally:
+            try:
+                history = async_conversation_history(
+                    self.hass, self.entry.entry_id, self.subentry.subentry_id
+                )
+                await history.async_append(trace.finish(status, response))
+            except Exception as err:
+                _LOGGER.warning("Could not record Conversation history (%s)", type(err).__name__)
+
+    async def _async_process_message(
+        self,
+        user_input: conversation.ConversationInput,
+        chat_log: conversation.ChatLog,
+        trace: ConversationTrace | None = None,
+    ) -> conversation.ConversationResult:
         options = self.subentry.data
         llm_context = user_input.as_llm_context(DOMAIN)
         decision_options = options.get(CONF_CONVERSATION_DECISIONS, {})
@@ -183,9 +213,12 @@ class OpenAIConversationEntity(
                 question_rows if evaluate else None,
                 options.get(CONF_LLM_HASS_API),
                 local_only=bool(routes),
+                trace=trace,
             )
             if response is not None:
                 return self._record_direct_response(chat_log, response)
+        elif trace:
+            trace.step("exact", outcome="disabled")
 
         # Core can reuse the system prompt when tools are enabled. Keep a stable
         # placeholder in that cache and replace it only in the provider request.
@@ -203,6 +236,8 @@ class OpenAIConversationEntity(
                 user_input.extra_system_prompt,
             )
         except conversation.ConverseError as err:
+            if trace:
+                trace.step("error", error=type(err).__name__)
             return err.as_conversation_result()
 
         system_prompt = None
@@ -224,7 +259,7 @@ class OpenAIConversationEntity(
             if render_per_turn:
                 if evaluate and decisions is None:
                     decisions = await self._async_get_decisions(
-                        user_input.text, question_rows
+                        user_input.text, question_rows, trace
                     )
                 instructions = self._render_instructions(
                     prompt,
@@ -267,15 +302,30 @@ class OpenAIConversationEntity(
                     ensure_ascii=False,
                 )
             if (response := await self._async_route(
-                user_input, route_settings, routes, evidence
+                user_input,
+                route_settings,
+                routes,
+                evidence,
+                shortcut_settings,
+                options.get(CONF_LLM_HASS_API),
+                trace,
             )) is not None:
                 return self._record_direct_response(chat_log, response)
 
+        start = len(chat_log.content)
+        if trace:
+            trace.step("llm", outcome="started")
         await self._async_handle_chat_log(
             chat_log,
             origin_instructions=origin,
             system_prompt=system_prompt,
         )
+        if trace:
+            tools = [
+                item.tool_name for item in chat_log.content[start:]
+                if isinstance(item, conversation.ToolResultContent)
+            ]
+            trace.step("llm", outcome="completed", tools=tools)
 
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
 
@@ -297,30 +347,100 @@ class OpenAIConversationEntity(
         settings: Mapping[str, object],
         routes: tuple[DecisionRoute, ...],
         evidence: str,
+        shortcut_settings: Mapping[str, object],
+        llm_apis: str | list[str] | None,
+        trace: ConversationTrace | None = None,
     ) -> intent.IntentResponse | None:
         """Classify against configured choices, then execute only the selected action."""
-        choices = {f"option_{index}": route for index, route in enumerate(routes, 1)}
-        answers = await self._async_get_decision_answers(
-            evidence,
-            {ROUTE_QUESTION: route_question(settings["instructions"], choices)},
-            skip_refusals=True,
+        try:
+            shortcuts = async_eligible_shortcuts(
+                self.hass, shortcut_settings, user_input.device_id, llm_apis
+            )
+            shortcuts = await async_classifiable_shortcuts(
+                self.hass,
+                shortcut_settings,
+                shortcuts,
+                user_input.device_id,
+                user_input.context.user_id,
+                llm_apis,
+            )
+        except ValueError:
+            shortcuts = ()
+        result = await async_route_request(
+            user_input.text,
+            shortcuts,
+            self._routing_evaluator(trace),
+            custom=routes,
+            custom_instructions=settings["instructions"],
+            custom_evidence=evidence,
+            on_triage=partial(self._record_triage, trace) if trace else None,
         )
-        choice = accepted_choice(answers.get(ROUTE_QUESTION))
-        if choice is not None and (route := choices.get(choice)) is not None:
-            return await async_execute_decision_route(self.hass, user_input, route)
-        return None
+        self._record_decision(trace, result)
+        response = None
+        if isinstance(result.route, DecisionRoute):
+            response = await async_execute_decision_route(self.hass, user_input, result.route)
+        elif isinstance(result.route, ConversationShortcut):
+            response = await async_execute_shortcut(self.hass, user_input, result.route)
+        if trace and result.route is not None:
+            self._record_action(trace, response)
+        return response
+
+    @staticmethod
+    def _record_action(trace: ConversationTrace, response: intent.IntentResponse | None) -> None:
+        if response is None:
+            outcome = "fallback"
+        else:
+            outcome = "error" if response.error_code is not None else "handled"
+        trace.step("action", outcome=outcome)
+
+    def _routing_evaluator(
+        self, trace: ConversationTrace | None
+    ) -> Callable[
+        [str, Mapping[str, ai_task.EvaluationQuestion]],
+        Awaitable[dict[str, ai_task.EvaluationAnswer]],
+    ]:
+        async def evaluate(
+            text: str, questions: Mapping[str, ai_task.EvaluationQuestion]
+        ) -> dict[str, ai_task.EvaluationAnswer]:
+            answers = await self._async_get_decision_answers(text, questions, skip_refusals=True)
+            if trace:
+                trace.step("decisions_call", count=len(questions), outcome="ok" if answers else "unanswered")
+            return answers
+
+        return evaluate
+
+    @staticmethod
+    def _record_triage(trace: ConversationTrace, result: RoutingResult) -> None:
+        trace.step(
+            "triage", group=result.group, group_probability=result.group_probability,
+            calls=result.calls, outcome="selected" if result.group else "fallback",
+        )
+
+    @staticmethod
+    def _record_decision(trace: ConversationTrace | None, result: RoutingResult) -> None:
+        if trace and result.group:
+            trace.step(
+                "decision",
+                name=result.route.name if result.route is not None else None,
+                probability=result.probability,
+                outcome="selected" if result.route is not None else "fallback",
+            )
 
     async def _async_get_decisions(
-        self, text: str, rows: list[dict[str, str]]
+        self, text: str, rows: list[dict[str, str]], trace: ConversationTrace | None = None
     ) -> dict[str, str | float | None]:
         """Evaluate the current utterance and provide a value for each question."""
         if not text.strip():
             return {}
 
         questions = self._decision_questions(rows)
-        return _decision_values(
-            questions, await self._async_get_decision_answers(text, questions)
-        )
+        answers = await self._async_get_decision_answers(text, questions)
+        if trace and questions:
+            trace.step(
+                "prompt_questions", count=len(questions), calls=1,
+                outcome="ok" if answers else "unanswered",
+            )
+        return _decision_values(questions, answers)
 
     def _decision_questions(
         self, rows: list[dict[str, str]]
@@ -369,6 +489,7 @@ class OpenAIConversationEntity(
         llm_apis: str | list[str] | None,
         *,
         local_only: bool = False,
+        trace: ConversationTrace | None = None,
     ) -> tuple[intent.IntentResponse | None, dict[str, str | float | None] | None, bool]:
         """Try local shortcuts before selecting one configured route with Decisions."""
         if not user_input.text.strip():
@@ -379,32 +500,59 @@ class OpenAIConversationEntity(
             )
         except ValueError:
             _LOGGER.warning("Invalid conversation shortcuts for %s", self.entity_id)
+            if trace:
+                trace.step("exact", outcome="invalid")
             return None, None, False
 
         local_match, response = await async_local_shortcut(
-            self.hass, user_input, settings, routes, llm_apis
+            self.hass, user_input, settings, routes, llm_apis,
+            on_match=(lambda name: trace.step("exact", name=name, outcome="selected"))
+            if trace else None,
         )
-        if local_match or not routes or local_only:
+        if trace:
+            if local_match:
+                self._record_action(trace, response)
+            else:
+                trace.step("exact", outcome="miss")
+        if local_match or local_only:
             return response, None, local_match
+        shortcuts = await async_classifiable_shortcuts(
+            self.hass,
+            settings,
+            routes,
+            user_input.device_id,
+            user_input.context.user_id,
+            llm_apis,
+        )
+        if not shortcuts:
+            if trace:
+                trace.step("triage", outcome="no_options", calls=0)
+            return None, None, False
 
-        # One extra classification question fits alongside the user's prompt
-        # questions, except when they are already using the API's full batch.
+        # Share a call with the prompt questions when all questions fit.
         prompt_questions = (
             self._decision_questions(question_rows) if question_rows is not None else {}
         )
         combine_questions = len(prompt_questions) < MAX_DECISIONS_QUESTIONS
-        questions = prompt_questions.copy() if combine_questions else {}
-        choices = {f"shortcut_{i}": route for i, route in enumerate(routes, 1)}
-        questions[SHORTCUT_QUESTION] = shortcut_question(choices)
-        answers = await self._async_get_decision_answers(
-            user_input.text, questions, skip_refusals=True
+        result = await async_route_request(
+            user_input.text,
+            shortcuts,
+            self._routing_evaluator(trace),
+            prompt_questions=prompt_questions if combine_questions else None,
+            on_triage=partial(self._record_triage, trace) if trace else None,
         )
-        choice = accepted_choice(answers.get(SHORTCUT_QUESTION))
-        if choice is not None and (route := choices.get(choice)) is not None:
-            response = await async_execute_shortcut(self.hass, user_input, route)
+        self._record_decision(trace, result)
+        if trace and combine_questions and prompt_questions:
+            trace.step("prompt_questions", count=len(prompt_questions), calls=0)
+        if isinstance(result.route, ConversationShortcut):
+            response = await async_execute_shortcut(self.hass, user_input, result.route)
+            if trace:
+                self._record_action(trace, response)
 
         decisions = (
-            _decision_values(prompt_questions, answers) if combine_questions else None
+            _decision_values(prompt_questions, result.prompt_answers)
+            if combine_questions
+            else None
         )
         return response, decisions, False
 

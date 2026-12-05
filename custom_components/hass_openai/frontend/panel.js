@@ -8,6 +8,7 @@ const TABS = [
   ["shortcuts", "Atalhos"],
   ["prompts", "Prompts"],
   ["inventory", "Inventário e tokens"],
+  ["history", "Histórico"],
   ["relay", "Relay Realtime"],
 ];
 const RELAY_MODELS = [
@@ -22,6 +23,38 @@ const TRANSCRIBERS = [
 ];
 const INHERIT = ["inherit", "Usar configuração do Echo"];
 const DRAFTS = new WeakMap();
+const HISTORY_DATE = new Intl.DateTimeFormat("pt-BR", {dateStyle: "short", timeStyle: "medium"});
+const HISTORY_PERCENT = new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1});
+const HISTORY_STAGES = {
+  received: "Pedido recebido",
+  exact: "Atalhos por frase exata",
+  decisions_call: "Chamada ao Decisions",
+  triage: "Triagem do Decisions",
+  decision: "Classificação do grupo",
+  action: "Execução da ação",
+  prompt_questions: "Perguntas do prompt",
+  llm: "Modelo principal",
+  finished: "Resposta",
+  error: "Erro no processamento",
+};
+const HISTORY_OUTCOMES = {
+  matched: "Correspondência encontrada",
+  no_match: "Sem correspondência",
+  miss: "Sem correspondência",
+  no_options: "Sem opções elegíveis",
+  disabled: "Desativado",
+  invalid: "Configuração inválida",
+  skipped: "Etapa pulada",
+  selected: "Opção selecionada",
+  fallback: "Seguiu para conversa",
+  handled: "Executado",
+  started: "Iniciado",
+  completed: "Concluído",
+  unanswered: "Sem resposta",
+  error: "Falhou",
+  cancelled: "Cancelado",
+  ok: "Concluído",
+};
 
 const STYLE = `
   :host {
@@ -213,11 +246,26 @@ const STYLE = `
   }
   .surface[aria-labelledby="tab-prompts"] + .footer { position: static; }
   .footer .status { color: var(--muted); }
+  .history-limit { width: min(100%, 300px); }
+  .history-header { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .history-list > .disclosure { border-top: 1px solid var(--rule); }
+  .history-list > .disclosure > summary { padding-inline: 10px; }
+  .history-summary { min-width: 0; display: grid; gap: 2px; }
+  .history-summary strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .history-details { display: grid; gap: 16px; padding: 4px 10px 18px; }
+  .history-details dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  .history-details dt { font-weight: 600; }
+  .history-details dd { white-space: pre-wrap; }
+  .history-origin { color: var(--muted); }
+  .history-steps { display: grid; gap: 10px; margin: 0; padding-inline-start: 24px; }
+  .history-steps small { margin-inline-start: 7px; }
+  .history-steps p { margin-top: 2px; }
   .loading { border-radius: 6px; height: 22px; background: var(--rule); width: min(100%, 30ch); }
   @media (max-width: 620px) {
     .shell { padding: 14px 12px 8px; }
     .header { padding: 7px 12px; }
     .grid { grid-template-columns: 1fr; }
+    .history-details dl { grid-template-columns: 1fr; }
     .region { padding: 15px; }
     .surface > .disclosure > summary { padding-inline: 15px; }
     .tabs { gap: 0 12px; }
@@ -707,7 +755,7 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   _eligibleForTab(profile, tab) {
-    return (tab !== "shortcuts" || profile.type === "conversation")
+    return (!["shortcuts", "history"].includes(tab) || profile.type === "conversation")
       && (tab !== "relay" || profile.type === "realtime_relay");
   }
 
@@ -753,18 +801,19 @@ class HassOpenAIPanel extends HTMLElement {
     this._scope.replaceChildren(field("Configuração selecionada",
       selectControl(profile.id, choices, (id) =>
         this._selectProfile(this._profiles.find((item) => item.id === id)))));
-    this._tabs.replaceChildren(...TABS.map(([key, label], index) => el("button", {
+    const tabs = TABS.filter(([key]) => key !== "history" || profile.type === "conversation");
+    this._tabs.replaceChildren(...tabs.map(([key, label], index) => el("button", {
       type: "button", class: "tab", role: "tab", id: "tab-" + key,
       "aria-selected": String(key === this._tab), "aria-controls": "panel-content",
       tabindex: key === this._tab ? 0 : -1,
       onclick: () => this._showTab(key),
       onkeydown: (event) => {
         const offset = {ArrowRight: 1, ArrowLeft: -1}[event.key];
-        const target = event.key === "Home" ? 0 : event.key === "End" ? TABS.length - 1
-          : offset ? (index + offset + TABS.length) % TABS.length : null;
+        const target = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+          : offset ? (index + offset + tabs.length) % tabs.length : null;
         if (target !== null) {
           event.preventDefault();
-          this._showTab(TABS[target][0]);
+          this._showTab(tabs[target][0]);
         }
       },
     }, label)));
@@ -781,6 +830,7 @@ class HassOpenAIPanel extends HTMLElement {
     if (this._tab === "shortcuts") return this._shortcuts();
     if (this._tab === "prompts") return this._prompts();
     if (this._tab === "inventory") return this._inventory();
+    if (this._tab === "history") return this._history();
     return this._relay();
   }
 
@@ -817,6 +867,8 @@ class HassOpenAIPanel extends HTMLElement {
   async _save() {
     const settings = this._patch();
     if (!Object.keys(settings).length || this._saving) return;
+    const limit = this._content.querySelector("#history-limit");
+    if (limit && !limit.reportValidity()) return;
     const profile = this._profile;
     this._saving = true;
     this._content.disabled = true;
@@ -942,7 +994,7 @@ class HassOpenAIPanel extends HTMLElement {
     const set = (fieldName, value) => this._update(key, {...this._draft.fields[key], [fieldName]: value});
     return [
       region("Atalhos de conversa",
-        "Frases exatas podem rodar localmente. O Decisions pode classificar outras formas de pedir.",
+        "Frases exatas rodam direto. Quando a frase é diferente, o Decisions escolhe o grupo e avalia as opções dele se necessário.",
         toggle("Ativar atalhos", settings.enabled, (value) => set("enabled", value)),
         toggle("Responder perguntas sobre a hora local", settings.local_time ?? true, (value) => set("local_time", value)),
         toggle("Controle de dispositivos", this._draft.fields.device_control,
@@ -1074,6 +1126,96 @@ class HassOpenAIPanel extends HTMLElement {
     this._previewSection(false)];
   }
 
+  _history() {
+    const profile = this._profile;
+    const limit = el("input", {
+      id: "history-limit", type: "number", min: 0, max: 100, step: 1, required: true,
+      "aria-describedby": "history-limit-help",
+      oninput: (event) => {
+        const input = event.currentTarget;
+        if (input.validity.valid) this._update("history_limit", input.valueAsNumber);
+      },
+    });
+    limit.value = this._draft.fields.history_limit ?? 0;
+    const list = el("div", {class: "history-list", "aria-label": "Interações recentes", "aria-live": "polite"});
+    const refresh = el("button", {type: "button", onclick: () => void load()}, "Atualizar");
+    const load = async () => {
+      const connection = this._connection;
+      const expanded = new Set([...list.querySelectorAll("details[open]")].map((item) => item.dataset.at));
+      refresh.disabled = true;
+      list.setAttribute("aria-busy", "true");
+      if (!list.childElementCount) list.append(el("p", {}, "Carregando histórico…"));
+      try {
+        const data = await this._hass.callWS({
+          type: "hass_openai/panel/history", entry_id: profile.entryId, subentry_id: profile.id,
+        });
+        if (!list.isConnected || connection !== this._connection) return;
+        const items = data.interactions ?? [];
+        list.replaceChildren(...(items.length ? items.map((item) => this._historyEntry(item, expanded.has(item.at)))
+          : [el("p", {}, data.limit ? "Nenhuma interação registrada." : "O histórico está desativado.")]));
+      } catch (error) {
+        if (list.isConnected && connection === this._connection) {
+          list.replaceChildren(el("p", {class: "failure"}, formError(error, "Não foi possível carregar o histórico.")));
+        }
+      } finally {
+        list.removeAttribute("aria-busy");
+        refresh.disabled = false;
+      }
+    };
+    queueMicrotask(() => { if (list.isConnected) void load(); });
+    return [region("Histórico do agente",
+      "Veja o caminho que cada pedido percorreu e a resposta que o agente devolveu.",
+      el("div", {class: "history-limit"},
+        field("Interações a guardar", limit),
+        el("small", {id: "history-limit-help"},
+          "De 0 a 100. Reduzir o limite remove os registros excedentes. Salve com 0 para desativar e apagar o histórico.")),
+      el("div", {class: "history-header"}, el("h3", {}, "Interações recentes"), refresh),
+      list)];
+  }
+
+  _historyEntry(item, open) {
+    const date = new Date(item.at);
+    const dateLabel = Number.isNaN(date.getTime()) ? item.at : HISTORY_DATE.format(date);
+    const stages = item.steps ?? [];
+    const outcome = item.status === "ok"
+      ? stages.some((step) => step.stage === "llm" && step.outcome !== "skipped")
+        ? "Modelo principal" : "Resolvido sem modelo principal"
+      : HISTORY_OUTCOMES[item.status];
+    const summary = [
+      dateLabel, outcome, Number.isFinite(item.duration_ms) ? `${item.duration_ms} ms` : null,
+    ].filter(Boolean).join(" · ");
+    const origin = this._deviceChoices.find(([id]) => id === item.device_id)?.[1] ?? item.device_id;
+    const definition = (label, value) => el("div", {}, el("dt", {}, label), el("dd", {}, value));
+    return el("details", {class: "disclosure", open, "data-at": item.at},
+      el("summary", {}, el("div", {class: "history-summary"},
+        el("strong", {}, item.request || "Pedido sem texto"), el("small", {}, summary))),
+      el("div", {class: "history-details"},
+        el("dl", {},
+          definition("Pedido", item.request || "—"),
+          definition("Resposta", item.response || "Sem resposta registrada.")),
+        origin ? el("p", {class: "history-origin"}, "Origem · ", origin) : null,
+        stages.length ? el("h3", {}, "Etapas") : null,
+        stages.length ? el("ol", {class: "history-steps"}, stages.map((step) => this._historyStep(step))) : null));
+  }
+
+  _historyStep(step) {
+    const probability = step.probability ?? step.group_probability;
+    const detail = [
+      HISTORY_OUTCOMES[step.outcome], step.group, step.name,
+      Number.isFinite(probability) ? HISTORY_PERCENT.format(probability) : null,
+      Number.isInteger(step.calls) && step.calls > 0
+        ? `${step.calls} ${step.calls === 1 ? "chamada" : "chamadas"}` : null,
+      Number.isInteger(step.count) && step.count > 0 ? `${step.count} ${step.count === 1 ? "item" : "itens"}` : null,
+      step.error,
+    ].filter(Boolean).join(" · ");
+    const tools = Array.isArray(step.tools) ? step.tools.filter((name) => typeof name === "string") : [];
+    return el("li", {},
+      el("strong", {}, HISTORY_STAGES[step.stage] ?? step.stage),
+      Number.isFinite(step.elapsed_ms) ? el("small", {}, `+${step.elapsed_ms} ms`) : null,
+      detail ? el("p", {}, detail) : null,
+      tools.length ? el("p", {}, "Ferramentas · ", tools.join(", ")) : null);
+  }
+
   _previewSection(shortcuts) {
     const relay = this._profile.type === "realtime_relay";
     const device = this._previewDevice ?? (relay ? this._draft.fields.device_id : "") ?? "";
@@ -1143,9 +1285,16 @@ class HassOpenAIPanel extends HTMLElement {
     const probability = typeof decision?.probability === "number"
       ? new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1}).format(decision.probability)
       : "";
+    const groupProbability = typeof decision?.group_probability === "number"
+      ? new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1}).format(decision.group_probability)
+      : "";
     return el("div", {}, matches("Frases exatas", exact),
       matches("Atalhos disponíveis para essa origem", response.eligible_shortcuts ?? []),
-      decision ? el("div", {}, el("h3", {}, "Decisions"), el("p", {}, outcome ?? ""),
+      decision ? el("div", {}, el("h3", {}, "Decisions"),
+        decision.calls ? el("p", {}, decision.calls === 1 ? "1 chamada" : `${decision.calls} chamadas`) : null,
+        decision.group ? el("p", {}, "Grupo escolhido · ", decision.group,
+          groupProbability ? ` · ${groupProbability}` : "") : null,
+        el("p", {}, outcome ?? ""),
         decision.selection ? el("p", {}, decision.selection.name,
           probability ? ` · ${probability}` : "") : null) : null);
   }

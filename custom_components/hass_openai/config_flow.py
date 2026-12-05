@@ -191,6 +191,7 @@ from .const import (
     UNSUPPORTED_PRIORITY_SERVICE_TIERS_MODELS,
     UNSUPPORTED_WEB_SEARCH_MODELS,
 )
+from .conversation_history import CONF_HISTORY_LIMIT
 from .conversation_shortcuts import conversation_shortcuts
 from .decisions import conversation_questions
 from .instructions import async_conversation_instructions
@@ -981,8 +982,10 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                 errors[CONF_CHAT_MODEL] = "model_not_supported"
 
             if not errors and not recalculate and user_input[CONF_RECOMMENDED]:
-                if is_conversation and CONF_CONVERSATION_ROUTES in options:
-                    user_input[CONF_CONVERSATION_ROUTES] = options[CONF_CONVERSATION_ROUTES]
+                if is_conversation:
+                    for field in (CONF_CONVERSATION_ROUTES, CONF_HISTORY_LIMIT):
+                        if field in options:
+                            user_input[field] = options[field]
                 if self._is_new:
                     return self.async_create_entry(
                         title=user_input.pop(CONF_NAME),

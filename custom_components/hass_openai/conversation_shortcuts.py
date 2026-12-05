@@ -3,7 +3,7 @@
 import math
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -113,7 +113,7 @@ _TEMPERATURE_UNITS = {
     UnitOfTemperature.KELVIN: "kelvin",
 }
 
-type ShortcutKind = Literal["temperature", "scene"]
+type ShortcutKind = Literal["temperature", "scene", "time", "music"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,11 +184,12 @@ class ConversationShortcut:
     kind: ShortcutKind
     name: str
     instructions: str
-    entity_id: str
+    entity_id: str = ""
     option: str | None = None
     sentences: tuple[str, ...] = ()
     source_areas: frozenset[str] = frozenset()
     source_devices: frozenset[str] = frozenset()
+    music_action: MusicAction | None = None
 
     @property
     def has_origin_filter(self) -> bool:
@@ -374,26 +375,23 @@ def matches_local_time(settings: Mapping[str, object], text: str) -> bool:
     )
 
 
-async def async_music_shortcut(
+async def _async_music_player(
     hass: HomeAssistant,
     settings: Mapping[str, object],
-    text: str,
     device_id: str | None,
     user_id: str | None,
     llm_apis: str | Sequence[str] | None,
-) -> tuple[MusicAction, State] | None:
-    """Resolve an exact command against the configured player's current state."""
+) -> State | None:
+    """Get the exposed and authorized player associated with this origin."""
     selected_apis = [llm_apis] if isinstance(llm_apis, str) else llm_apis or []
-    action = _MUSIC_ACTION_BY_PHRASE.get(_normalize_sentence(text))
     if (
         not device_id
         or not settings.get(CONF_SHORTCUTS_ENABLED, False)
         or llm.LLM_API_ASSIST not in selected_apis
-        or action is None
     ):
         return None
     entity_id = _music_targets(settings).get(device_id)
-    if not entity_id or not hass.services.has_service(MEDIA_PLAYER, action.service):
+    if not entity_id:
         return None
     if user_id is not None:
         user = await hass.auth.async_get_user(user_id)
@@ -407,16 +405,72 @@ async def async_music_shortcut(
     state = hass.states.get(entity_id)
     if (
         state is None
-        or state.state != action.state
         or state.attributes.get(ATTR_MEDIA_CONTENT_TYPE) not in (MediaType.MUSIC, MediaType.TRACK)
         or exposed is None
         or not exposed.async_get_should_expose(ASSISTANT, entity_id)
     ):
         return None
+    return state
+
+
+def _music_action_available(hass: HomeAssistant, state: State, action: MusicAction) -> bool:
     features = state.attributes.get(ATTR_SUPPORTED_FEATURES)
-    if isinstance(features, int) and features & action.feature:
-        return action, state
+    return (
+        state.state == action.state
+        and state.attributes.get(ATTR_MEDIA_CONTENT_TYPE) in (MediaType.MUSIC, MediaType.TRACK)
+        and isinstance(features, int)
+        and bool(features & action.feature)
+        and hass.services.has_service(MEDIA_PLAYER, action.service)
+    )
+
+
+async def async_music_shortcut(
+    hass: HomeAssistant,
+    settings: Mapping[str, object],
+    text: str,
+    device_id: str | None,
+    user_id: str | None,
+    llm_apis: str | Sequence[str] | None,
+) -> tuple[MusicAction, State] | None:
+    """Resolve an exact command against the configured player's current state."""
+    action = _MUSIC_ACTION_BY_PHRASE.get(_normalize_sentence(text))
+    if action is not None and (
+        player := await _async_music_player(hass, settings, device_id, user_id, llm_apis)
+    ) is not None and _music_action_available(hass, player, action):
+        return action, player
     return None
+
+
+async def async_classifiable_shortcuts(
+    hass: HomeAssistant,
+    settings: Mapping[str, object],
+    routes: tuple[ConversationShortcut, ...],
+    device_id: str | None,
+    user_id: str | None,
+    llm_apis: str | Sequence[str] | None,
+) -> tuple[ConversationShortcut, ...]:
+    """Add the clock and currently available music commands to configured routes."""
+    if not settings.get(CONF_SHORTCUTS_ENABLED, False):
+        return ()
+    builtins = []
+    if settings.get(CONF_SHORTCUT_LOCAL_TIME, True):
+        builtins.append(ConversationShortcut(
+            "time", "Hora local",
+            "Tell the user the current local clock time. Excludes dates, timers and time elsewhere.",
+        ))
+    if (player := await _async_music_player(hass, settings, device_id, user_id, llm_apis)) is not None:
+        builtins.extend(
+            ConversationShortcut(
+                "music", action.label,
+                f"{action.label}. Control the music player linked to the request's origin. "
+                f"Example requests: {', '.join(action.phrases)}.",
+                player.entity_id,
+                music_action=action,
+            )
+            for action in _MUSIC_ACTIONS
+            if _music_action_available(hass, player, action)
+        )
+    return (*builtins, *routes)
 
 
 def _response_language(hass: HomeAssistant, user_input: ConversationInput) -> str:
@@ -442,6 +496,13 @@ def _time_reply(portuguese: bool) -> str:
     if now.minute:
         minutes = f" e {now.minute} minuto{'s' if now.minute != 1 else ''}"
     return f"Agora {hours}{minutes}."
+
+
+def _clock_response(language: str) -> intent.IntentResponse:
+    response = intent.IntentResponse(language)
+    response.response_type = intent.IntentResponseType.QUERY_ANSWER
+    response.async_set_speech(_time_reply(_is_portuguese(language)))
+    return response
 
 
 def _temperature_reply(state: State, portuguese: bool) -> str | None:
@@ -482,6 +543,9 @@ async def async_execute_shortcut(
     shortcut: ConversationShortcut,
 ) -> intent.IntentResponse | None:
     """Use an exposed and authorized shortcut target, or allow normal routing."""
+    language = _response_language(hass, user_input)
+    if shortcut.kind == "time":
+        return _clock_response(language)
     entity_id = shortcut.entity_id
     temperature = shortcut.kind == "temperature"
     if (user_id := user_input.context.user_id) is not None:
@@ -496,7 +560,9 @@ async def async_execute_shortcut(
 
     exposed = hass.data.get(DATA_EXPOSED_ENTITIES)
     state = hass.states.get(entity_id)
-    expected_domain = SENSOR if temperature else INPUT_SELECT
+    expected_domain = {"temperature": SENSOR, "scene": INPUT_SELECT, "music": MEDIA_PLAYER}[
+        shortcut.kind
+    ]
     if (
         state is None
         or state.domain != expected_domain
@@ -506,7 +572,10 @@ async def async_execute_shortcut(
     ):
         return None
 
-    language = _response_language(hass, user_input)
+    if shortcut.music_action is not None:
+        if not _music_action_available(hass, state, shortcut.music_action):
+            return None
+        return await _async_execute_music_action(hass, user_input, shortcut.music_action, state)
     portuguese = _is_portuguese(language)
     response = intent.IntentResponse(language)
     if temperature:
@@ -559,12 +628,43 @@ async def async_execute_shortcut(
     return response
 
 
+async def _async_execute_music_action(
+    hass: HomeAssistant, user_input: ConversationInput, action: MusicAction, player: State
+) -> intent.IntentResponse:
+    language = _response_language(hass, user_input)
+    portuguese = _is_portuguese(language)
+    response = intent.IntentResponse(language)
+    try:
+        await hass.services.async_call(
+            MEDIA_PLAYER,
+            action.service,
+            {ATTR_ENTITY_ID: player.entity_id},
+            blocking=True,
+            context=user_input.context,
+        )
+    except Exception as err:
+        LOGGER.warning(
+            "Conversation music action %s failed (%s)", action.service, type(err).__name__
+        )
+        response.async_set_error(
+            intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
+            "Não consegui controlar a reprodução."
+            if portuguese
+            else "I couldn't control playback.",
+        )
+    else:
+        response.async_set_speech(action.speech_pt if portuguese else action.speech_en)
+    return response
+
+
 async def async_local_shortcut(
     hass: HomeAssistant,
     user_input: ConversationInput,
     settings: Mapping[str, object],
     routes: Sequence[ConversationShortcut],
     llm_apis: str | Sequence[str] | None,
+    *,
+    on_match: Callable[[str], None] | None = None,
 ) -> tuple[bool, intent.IntentResponse | None]:
     """Report a local match separately from the result of executing it."""
     if not settings.get(CONF_SHORTCUTS_ENABLED, False):
@@ -586,41 +686,17 @@ async def async_local_shortcut(
         )
     ) is not None:
         action, player = music_shortcut
-        language = _response_language(hass, user_input)
-        portuguese = _is_portuguese(language)
-        response = intent.IntentResponse(language)
-        try:
-            await hass.services.async_call(
-                MEDIA_PLAYER,
-                action.service,
-                {ATTR_ENTITY_ID: player.entity_id},
-                blocking=True,
-                context=user_input.context,
-            )
-        except Exception as err:
-            LOGGER.warning(
-                "Conversation music action %s failed (%s)",
-                action.service,
-                type(err).__name__,
-            )
-            response.async_set_error(
-                intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
-                "Não consegui controlar a reprodução."
-                if portuguese
-                else "I couldn't control playback.",
-            )
-        else:
-            response.async_set_speech(
-                action.speech_pt if portuguese else action.speech_en
-            )
-        return True, response
+        if on_match:
+            on_match(action.label)
+        return True, await _async_execute_music_action(hass, user_input, action, player)
     if match_count != 1:
         return bool(match_count), None
     if matches:
+        if on_match:
+            on_match(matches[0].name)
         return True, await async_execute_shortcut(hass, user_input, matches[0])
 
+    if on_match:
+        on_match("Hora local")
     portuguese = text in (_PORTUGUESE_TIME | _PORTUGUESE_TIME_ALIASES)
-    response = intent.IntentResponse("pt-BR" if portuguese else "en")
-    response.response_type = intent.IntentResponseType.QUERY_ANSWER
-    response.async_set_speech(_time_reply(portuguese))
-    return True, response
+    return True, _clock_response("pt-BR" if portuguese else "en")

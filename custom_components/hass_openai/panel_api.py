@@ -84,13 +84,20 @@ from .const import (
 )
 from .conversation_shortcuts import (
     ConversationShortcut,
+    async_classifiable_shortcuts,
     async_eligible_shortcuts,
     async_music_shortcut,
     conversation_shortcuts,
     exact_shortcuts,
     matches_local_time,
 )
-from .decision_routes import async_eligible_decision_routes, decision_routes
+from .conversation_history import (
+    CONF_HISTORY_LIMIT,
+    MAX_HISTORY_LIMIT,
+    async_conversation_history,
+    history_limit,
+)
+from .decision_routes import DecisionRoute, async_eligible_decision_routes, decision_routes
 from .decisions import async_evaluate_questions, conversation_questions
 from .instructions import async_conversation_instructions, async_origin_instructions
 from .realtime_settings import is_realtime_model, realtime_transcription_language
@@ -99,14 +106,7 @@ from .relay_context import (
     async_relay_context,
     estimate_text_tokens,
 )
-from .routing_choices import (
-    FALLBACK_CHOICE,
-    ROUTE_QUESTION,
-    SHORTCUT_QUESTION,
-    accepted_choice,
-    route_question,
-    shortcut_question,
-)
+from .routing_choices import async_route_request
 
 _REVISION_KEY = token_bytes(32)
 _DEVICE_CONTROL = "device_control"
@@ -148,6 +148,12 @@ def _speed(value: Any) -> float | None:
     return float(value)
 
 
+def _history_limit(value: Any) -> int:
+    if type(value) is not int or not 0 <= value <= MAX_HISTORY_LIMIT:
+        raise ValueError(f"Choose a history limit from 0 to {MAX_HISTORY_LIMIT}.")
+    return value
+
+
 def _relay_option(choices: tuple[str, ...]) -> probatio.Schema:
     return probatio.Schema(probatio.In((REALTIME_RELAY_INHERIT, *choices)))
 
@@ -178,6 +184,7 @@ _SHORTCUT_IDENTITY = (CONF_NAME, CONF_ENTITY_ID)
 _PROFILE_FIELDS = {
     conversation.DOMAIN: {
         **_COMMON_FIELDS,
+        CONF_HISTORY_LIMIT: _history_limit,
         _DEVICE_CONTROL: _BOOL,
         CONF_CONVERSATION_DECISIONS: {
             CONF_DECISIONS_ENABLED: _BOOL,
@@ -500,7 +507,8 @@ _PROFILE_REQUEST = {
     }
 )
 @websocket_api.require_admin
-def _async_save(
+@websocket_api.async_response
+async def _async_save(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     if (profile := _async_get_profile(hass, msg)) is None:
@@ -518,8 +526,33 @@ def _async_save(
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_settings", str(err))
         return
+    previous_limit = history_limit(subentry.data)
     hass.config_entries.async_update_subentry(entry, subentry, data=settings)
+    if history_limit(settings) < previous_limit:
+        history = async_conversation_history(hass, entry.entry_id, subentry.subentry_id)
+        await history.async_prune()
     connection.send_result(msg["id"], _serialize_subentry(entry, subentry))
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): "hass_openai/panel/history",
+        probatio.Required("entry_id"): str,
+        probatio.Required("subentry_id"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _async_history(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    profile = _async_get_profile(hass, msg)
+    if profile is None or profile[1].subentry_type != conversation.DOMAIN:
+        connection.send_error(msg["id"], "not_found", "Conversation agent not found.")
+        return
+    entry, subentry = profile
+    history = async_conversation_history(hass, entry.entry_id, subentry.subentry_id)
+    connection.send_result(msg["id"], await history.async_read())
 
 
 def _shortcut_display(route: ConversationShortcut) -> dict[str, Any]:
@@ -544,62 +577,61 @@ async def _async_classify_preview(
 ) -> dict[str, Any]:
     settings = options.get(CONF_CONVERSATION_ROUTES, {})
     routes = async_eligible_decision_routes(hass, settings, device_id, _llm_apis(options))
-    evidence = text
-    if routes:
-        name = ROUTE_QUESTION
-        choices = {f"option_{index}": route for index, route in enumerate(routes, 1)}
-        question = route_question(settings["instructions"], choices)
-        display = {
-            key: {"name": route.name, "kind": route.action, "entity_id": route.entity_id}
-            for key, route in choices.items()
-        }
-        if settings.get("include_context", True):
-            evidence = json.dumps(
-                {
-                    "agent_prompt": "\n\n".join(filter(None, (instructions, inventory))),
-                    "origin_instructions": origin,
-                    "history": [],
-                    "request": text,
-                },
-                ensure_ascii=False,
-            )
-    elif shortcuts:
-        name = SHORTCUT_QUESTION
-        shortcut_choices = {
-            f"shortcut_{index}": route for index, route in enumerate(shortcuts, 1)
-        }
-        question = shortcut_question(shortcut_choices)
-        display = {key: _shortcut_display(route) for key, route in shortcut_choices.items()}
-    else:
+    if not routes and not shortcuts:
         return {"status": "no_options"}
-
     if (client := getattr(entry, "runtime_data", None)) is None:
         return {"status": "unavailable"}
-    try:
-        async with asyncio.timeout(3):
-            answers = await async_evaluate_questions(
-                client.with_options(max_retries=0),
-                RECOMMENDED_DECISION_MODEL,
-                evidence,
-                {name: question},
-                skip_refusals=True,
-            )
-    except (HomeAssistantError, TimeoutError):
-        return {"status": "error"}
+    evidence = text
+    if routes and settings.get("include_context", True):
+        evidence = json.dumps(
+            {
+                "agent_prompt": "\n\n".join(filter(None, (instructions, inventory))),
+                "origin_instructions": origin,
+                "history": [],
+                "request": text,
+            },
+            ensure_ascii=False,
+        )
+    failed = False
 
-    answer = answers.get(name)
-    if not isinstance(answer, ai_task.ChoiceAnswer):
-        return {"status": "fallback"}
-    selection = display.get(answer.choice)
-    if answer.choice == FALLBACK_CHOICE:
-        selection = {"name": "Seguir para conversa", "kind": "llm"}
-    choice = accepted_choice(answer)
-    selected = choice is not None and choice in display and display[choice]["kind"] != "llm"
-    probability = answer.probabilities.get(answer.choice)
+    async def evaluate(
+        input_text: str, questions: Mapping[str, ai_task.EvaluationQuestion]
+    ) -> dict[str, ai_task.EvaluationAnswer]:
+        nonlocal failed
+        try:
+            async with asyncio.timeout(3):
+                return await async_evaluate_questions(
+                    client.with_options(max_retries=0),
+                    RECOMMENDED_DECISION_MODEL,
+                    input_text,
+                    questions,
+                    skip_refusals=True,
+                )
+        except (HomeAssistantError, TimeoutError):
+            failed = True
+            return {}
+
+    result = await async_route_request(
+        text, shortcuts, evaluate, custom=routes,
+        custom_instructions=settings.get("instructions", ""), custom_evidence=evidence,
+    )
+    route = result.route
+    status = "error" if failed else "fallback"
+    selection = None
+    if isinstance(route, DecisionRoute):
+        selection = {"name": route.name, "kind": route.action, "entity_id": route.entity_id}
+        if route.action != "llm":
+            status = "selected"
+    elif isinstance(route, ConversationShortcut):
+        selection = _shortcut_display(route)
+        status = "selected"
     return {
-        "status": "selected" if selected else "fallback",
+        "status": status,
         "selection": selection,
-        "probability": probability if probability is not None and 0 <= probability <= 1 else None,
+        "probability": result.probability,
+        "group": result.group,
+        "group_probability": result.group_probability,
+        "calls": result.calls,
     }
 
 
@@ -641,6 +673,9 @@ async def _async_conversation_preview(
     )
     shortcuts = options.get(CONF_CONVERSATION_SHORTCUTS, {})
     routes = async_eligible_shortcuts(hass, shortcuts, device_id, _llm_apis(options))
+    classifiable = await async_classifiable_shortcuts(
+        hass, shortcuts, routes, device_id, user.id, _llm_apis(options)
+    )
     matches = exact_shortcuts(routes, text or "")
     local_time_match = not matches and matches_local_time(shortcuts, text or "")
     music_shortcut = (
@@ -653,7 +688,7 @@ async def _async_conversation_preview(
     result = {
         "instruction_tokens": estimate_text_tokens(combined_instructions),
         "assist_tokens": estimate_text_tokens(inventory),
-        "eligible_shortcuts": [_shortcut_display(route) for route in routes],
+        "eligible_shortcuts": [_shortcut_display(route) for route in classifiable],
         "exact_shortcuts": [_shortcut_display(route) for route in matches],
         "local_time_match": local_time_match,
     }
@@ -662,7 +697,7 @@ async def _async_conversation_preview(
         result["local_music_shortcut"] = {"name": action.label, "entity_id": player.entity_id}
     elif text and text.strip() and not matches and not local_time_match:
         result["decisions"] = await _async_classify_preview(
-            hass, entry, options, routes, device_id, text, instructions, origin, inventory
+            hass, entry, options, classifiable, device_id, text, instructions, origin, inventory
         )
     return result
 
@@ -737,4 +772,5 @@ def async_register_panel_api(hass: HomeAssistant) -> None:
     """Register the custom panel's admin-only commands."""
     websocket_api.async_register_command(hass, _async_get)
     websocket_api.async_register_command(hass, _async_save)
+    websocket_api.async_register_command(hass, _async_history)
     websocket_api.async_register_command(hass, _async_preview)
