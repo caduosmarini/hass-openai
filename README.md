@@ -25,6 +25,29 @@ Administradores podem abrir **OpenAI Personalizado** na barra lateral e escolher
 
 - **Atalhos de conversa** edita hora local, temperatura e cenas. **Testar frase** verifica os atalhos locais e, se necessário, consulta o Decisions com a origem e o rascunho. A prévia não usa o histórico da conversa nem executa ações.
 - Em **Decisões com ações**, escreva a pergunta que o Decisions vai avaliar e cadastre as opções. Cada opção pode responder com um texto pronto, executar um script exposto ao Assist ou encaminhar à conversa normal. Por padrão, a classificação recebe a fala atual, o prompt renderizado do agente e as mensagens de texto da conversa. Desative **Incluir contexto da conversa** para enviar somente a fala atual como entrada da decisão. O Decisions recebe apenas as opções aplicáveis à origem. Scripts exigem **Controle de dispositivos**.
+
+### Configuração pelo HA-MCP
+
+No conector HA-MCP, use `ha_call_service` com `domain: hass_openai`, `return_response: true` e o nome do serviço abaixo. Os serviços exigem um administrador autenticado e usam os mesmos campos e validações do painel.
+
+| Serviço | Dados da chamada |
+| --- | --- |
+| `list_profiles` | Nenhum. Retorna os IDs dos perfis de conversa e Relay Realtime. |
+| `get_configuration` | `entry_id` e `subentry_id`. Retorna os campos editáveis e a revisão. |
+| `test_phrase` | IDs do perfil e, para testar um atalho, `text` e opcionalmente `device_id`. Aceita `settings` ou `row_edit` como rascunho. |
+| `update_configuration` | IDs do perfil, `revision` da leitura mais recente e `settings` ou `row_edit`. |
+
+Para alterar as frases exatas de uma única cena, passe este `row_edit` em `data`, junto com os IDs e a revisão. `sentences` contém a lista completa de frases daquela cena, com uma frase por linha.
+
+```json
+{
+  "section": "conversation_shortcuts",
+  "collection": "scene_shortcuts",
+  "operation": "update",
+  "match": {"name": "Sala — Off"},
+  "values": {"sentences": "apaga a luz\napaga a sala"}
+}
+```
 - **Prompts** edita as instruções gerais e as regras por cômodo ou dispositivo.
 - **Inventário e tokens** ativa o inventário exposto ao Assist e estima os tokens das configurações em edição.
 - **Relay Realtime** reúne o endereço do relay, o dispositivo de origem e os ajustes de sessão, como modelo, voz e transcrição. A troca da chave fica na tela **Reconfigurar** do relay.

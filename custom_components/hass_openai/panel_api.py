@@ -12,6 +12,7 @@ from secrets import token_bytes
 from typing import Any
 
 import probatio
+from homeassistant.auth.models import User
 from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import ai_task, conversation, websocket_api
 from homeassistant.components.homeassistant.const import DATA_EXPOSED_ENTITIES
@@ -31,12 +32,12 @@ from homeassistant.const import (
     CONF_OPTIONS,
     CONF_PROMPT,
 )
-from homeassistant.core import Context, HomeAssistant, callback
+from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers import llm, template
+from homeassistant.helpers import llm, service, template
 
 from .assist_snapshot import AssistSnapshot, async_assist_snapshot_info
 from .const import (
@@ -360,10 +361,15 @@ def _llm_apis(settings: Mapping[str, Any]) -> list[str]:
 
 @callback
 def _async_merge_settings(
-    hass: HomeAssistant, subentry: ConfigSubentry, patch: dict[str, Any]
+    hass: HomeAssistant,
+    subentry: ConfigSubentry,
+    patch: dict[str, Any],
+    *,
+    row_edit: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     fields = _PROFILE_FIELDS[subentry.subentry_type]
     settings = _merge_fields(subentry.data, patch, fields)
+    changed = patch.keys() | ({_edit_row(settings, fields, row_edit)} if row_edit else set())
     if _DEVICE_CONTROL in patch:
         enabled = settings.pop(_DEVICE_CONTROL)
         existing = _llm_apis(subentry.data)
@@ -381,19 +387,60 @@ def _async_merge_settings(
             template.Template(prompt, hass).ensure_valid()
         except TemplateError as err:
             raise ValueError("The instructions contain an invalid template.") from err
-    if CONF_CONVERSATION_DECISIONS in patch and (
+    if CONF_CONVERSATION_DECISIONS in changed and (
         decisions := settings[CONF_CONVERSATION_DECISIONS]
     ).get(CONF_DECISIONS_ENABLED):
         conversation_questions(decisions.get(CONF_DECISION_QUESTIONS, []))
-    if CONF_CONVERSATION_SHORTCUTS in patch and (
+    if CONF_CONVERSATION_SHORTCUTS in changed and (
         shortcuts := settings[CONF_CONVERSATION_SHORTCUTS]
     ).get(CONF_SHORTCUTS_ENABLED):
         conversation_shortcuts(shortcuts)
-    if CONF_CONVERSATION_ROUTES in patch and (
+    if CONF_CONVERSATION_ROUTES in changed and (
         routes := settings[CONF_CONVERSATION_ROUTES]
     ).get(CONF_DECISIONS_ENABLED):
         decision_routes(routes)
     return settings
+
+
+def _edit_row(
+    settings: dict[str, Any], fields: Mapping[str, Any], edit: Mapping[str, Any]
+) -> str:
+    """Edit one allowlisted row while preserving the rest of the collection."""
+    section, key = edit["section"], edit["collection"]
+    section_fields = fields.get(section)
+    if not isinstance(section_fields, dict) or not isinstance(field := section_fields.get(key), _Rows):
+        raise ValueError("This row collection is not editable.")
+    current = dict(settings.get(section, {}))
+    rows = list(current.get(key, ()))
+    operation = edit["operation"]
+    match = edit.get("match", {})
+    values = edit.get("values", {})
+    if operation == "add":
+        if match:
+            raise ValueError("Adding a row does not take a match.")
+        index = len(rows)
+        rows.append({})
+    else:
+        if not match or match.keys() - set(field.identity):
+            raise ValueError("Match a row by its name, target, or other identifying fields.")
+        matches = [
+            index for index, row in enumerate(rows)
+            if isinstance(row, Mapping) and all(row.get(key) == value for key, value in match.items())
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"The row match must identify exactly one row. Found {len(matches)}.")
+        index = matches[0]
+    if operation == "remove":
+        if values:
+            raise ValueError("Removing a row does not take values.")
+        rows.pop(index)
+    else:
+        row = _merge_fields(rows[index], values, field.fields)
+        if not all(isinstance(row.get(key), str) and row[key].strip() for key in field.required):
+            raise ValueError("Fill in all required fields in the row.")
+        rows[index] = row
+    settings[section] = {**current, key: rows}
+    return section
 
 
 def _revision(subentry: ConfigSubentry) -> str:
@@ -567,12 +614,19 @@ async def _async_save(
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_settings", str(err))
         return
+    await async_save_profile(hass, entry, subentry, settings)
+    connection.send_result(msg["id"], _serialize_subentry(entry, subentry))
+
+
+async def async_save_profile(
+    hass: HomeAssistant, entry: ConfigEntry, subentry: ConfigSubentry, settings: dict[str, Any]
+) -> None:
+    """Persist settings validated by the shared panel schema."""
     previous_limit = history_limit(subentry.data)
     hass.config_entries.async_update_subentry(entry, subentry, data=settings)
     if history_limit(settings) < previous_limit:
         history = async_conversation_history(hass, entry.entry_id, subentry.subentry_id)
         await history.async_prune()
-    connection.send_result(msg["id"], _serialize_subentry(entry, subentry))
 
 
 @websocket_api.websocket_command(
@@ -724,13 +778,12 @@ def _preview_decision_answer(
 
 async def _async_conversation_preview(
     hass: HomeAssistant,
-    connection: websocket_api.ActiveConnection,
+    user: User,
     entry: ConfigEntry,
     options: dict[str, Any],
     device_id: str | None,
     text: str | None,
 ) -> dict[str, Any]:
-    user = connection.user
     context = llm.LLMContext(
         platform=DOMAIN,
         context=Context(user_id=user.id),
@@ -834,20 +887,32 @@ async def _async_preview(
     entry, subentry = profile
     try:
         settings = _async_merge_settings(hass, subentry, msg["settings"])
-        device_id = msg.get("device_id", settings.get(CONF_DEVICE_ID))
-        if subentry.subentry_type == REALTIME_RELAY_SUBENTRY_TYPE:
-            settings[CONF_DEVICE_ID] = device_id
-            result = _async_relay_preview(hass, settings, subentry.subentry_id)
-        else:
-            result = await _async_conversation_preview(
-                hass, connection, entry, settings, device_id, msg.get("text")
-            )
+        result = await async_preview_profile(hass, connection.user, entry, subentry, settings, msg)
     except probatio.Invalid:
         connection.send_error(msg["id"], "invalid_settings", "Invalid setting value.")
         return
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_settings", str(err))
         return
+    connection.send_result(msg["id"], result)
+
+
+async def async_preview_profile(
+    hass: HomeAssistant,
+    user: User,
+    entry: ConfigEntry,
+    subentry: ConfigSubentry,
+    settings: dict[str, Any],
+    request: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Run the same draft preview for the panel and configuration services."""
+    device_id = request.get(CONF_DEVICE_ID, settings.get(CONF_DEVICE_ID))
+    if subentry.subentry_type == REALTIME_RELAY_SUBENTRY_TYPE:
+        result = _async_relay_preview(hass, {**settings, CONF_DEVICE_ID: device_id}, subentry.subentry_id)
+    else:
+        result = await _async_conversation_preview(
+            hass, user, entry, settings, device_id, request.get("text")
+        )
     result["startup_tokens"] = sum(
         result.get(key, 0)
         for key in (
@@ -857,7 +922,7 @@ async def _async_preview(
             "echo_tool_tokens",
         )
     )
-    connection.send_result(msg["id"], result)
+    return result
 
 
 @callback
@@ -867,3 +932,91 @@ def async_register_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _async_save)
     websocket_api.async_register_command(hass, _async_history)
     websocket_api.async_register_command(hass, _async_preview)
+
+
+_SERVICE_PROFILE = {probatio.Required("entry_id"): _TEXT, probatio.Required("subentry_id"): _TEXT}
+_SERVICE_CHANGES = {
+    probatio.Optional("settings", default=dict): dict,
+    probatio.Optional("row_edit"): {
+        probatio.Required("section"): _TEXT,
+        probatio.Required("collection"): _TEXT,
+        probatio.Required("operation"): probatio.In(("add", "update", "remove")),
+        probatio.Optional("match"): {str: str},
+        probatio.Optional("values"): dict,
+    },
+}
+
+
+@callback
+def async_register_configuration_services(hass: HomeAssistant) -> None:
+    """Expose the panel's admin operations to HA service clients such as HA-MCP."""
+
+    async def require_user(call: ServiceCall) -> User:
+        user_id = call.context.user_id
+        user = await hass.auth.async_get_user(user_id) if user_id else None
+        if user is None or not user.is_active or not user.is_admin:
+            raise HomeAssistantError("An authenticated administrator is required.")
+        return user
+
+    def get_profile(call: ServiceCall) -> tuple[ConfigEntry, ConfigSubentry]:
+        profile = _async_get_profile(hass, call.data)
+        if profile is None:
+            raise HomeAssistantError("Profile not found.")
+        return profile
+
+    async def list_profiles(call: ServiceCall) -> dict[str, Any]:
+        await require_user(call)
+        return {
+            "profiles": [
+                {"entry_id": entry.entry_id, "subentry_id": subentry.subentry_id,
+                 "name": subentry.title, "type": subentry.subentry_type}
+                for entry in hass.config_entries.async_entries(DOMAIN)
+                for subentry in entry.subentries.values()
+                if subentry.subentry_type in _PROFILE_FIELDS
+            ]
+        }
+
+    async def get_configuration(call: ServiceCall) -> dict[str, Any]:
+        await require_user(call)
+        return _serialize_subentry(*get_profile(call))
+
+    async def test_phrase(call: ServiceCall) -> dict[str, Any]:
+        user = await require_user(call)
+        entry, subentry = get_profile(call)
+        try:
+            settings = _async_merge_settings(
+                hass, subentry, call.data["settings"], row_edit=call.data.get("row_edit")
+            )
+            return await async_preview_profile(hass, user, entry, subentry, settings, call.data)
+        except (probatio.Invalid, ValueError) as err:
+            raise HomeAssistantError(f"Invalid settings: {err}") from err
+
+    async def update_configuration(call: ServiceCall) -> dict[str, Any]:
+        await require_user(call)
+        entry, subentry = get_profile(call)
+        if call.data["revision"] != _revision(subentry):
+            raise HomeAssistantError("The profile has changed. Read its configuration again before updating.")
+        try:
+            settings = _async_merge_settings(
+                hass, subentry, call.data["settings"], row_edit=call.data.get("row_edit")
+            )
+        except (probatio.Invalid, ValueError) as err:
+            raise HomeAssistantError(f"Invalid settings: {err}") from err
+        await async_save_profile(hass, entry, subentry, settings)
+        return _serialize_subentry(entry, subentry)
+
+    for name, handler, fields in (
+        ("list_profiles", list_profiles, {}),
+        ("get_configuration", get_configuration, _SERVICE_PROFILE),
+        ("test_phrase", test_phrase, {
+            **_SERVICE_PROFILE, **_SERVICE_CHANGES,
+            probatio.Optional(CONF_DEVICE_ID): probatio.Any(None, str),
+            probatio.Optional("text"): _TEXT,
+        }),
+        ("update_configuration", update_configuration, {
+            **_SERVICE_PROFILE, **_SERVICE_CHANGES, probatio.Required("revision"): _TEXT,
+        }),
+    ):
+        service.async_register_admin_service(
+            hass, DOMAIN, name, handler, probatio.Schema(fields), SupportsResponse.ONLY
+        )

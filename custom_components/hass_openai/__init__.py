@@ -70,10 +70,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up OpenAI Conversation."""
     await async_migrate_integration(hass)
     hass.http.register_view(RealtimeRelayView(hass))
+    from .panel_api import (  # noqa: PLC0415
+        async_register_configuration_services,
+        async_register_panel_api,
+    )
 
+    async_register_configuration_services(hass)
     if frontend.DOMAIN in hass.config.components:
-        from .panel_api import async_register_panel_api  # noqa: PLC0415
-
         async_register_panel_api(hass)
         await hass.http.async_register_static_paths(
             [

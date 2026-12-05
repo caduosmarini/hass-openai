@@ -1,0 +1,71 @@
+list_profiles:
+  name: List configuration profiles
+  description: List the conversation and Realtime Relay profiles and their configuration IDs. Requires an authenticated administrator and returns a response.
+
+get_configuration:
+  name: Read configuration
+  description: Read a profile's editable settings and its current revision. Requires an authenticated administrator and returns a response.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        text:
+    subentry_id:
+      required: true
+      selector:
+        text:
+
+test_phrase:
+  name: Test a phrase
+  description: Preview the selected shortcut, Decisions calls, or initial token estimate without running an action or saving the draft.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        text:
+    subentry_id:
+      required: true
+      selector:
+        text:
+    text:
+      description: Phrase to test with the conversation agent. Omit for a token estimate.
+      selector:
+        text:
+    device_id:
+      description: Origin device ID, used to resolve the applicable room and shortcuts.
+      selector:
+        device:
+    settings:
+      description: Optional profile settings patch to preview.
+      selector:
+        object:
+    row_edit:
+      description: Optional edit to preview in a collection. Provide section, collection, operation, match when updating or removing, and values when adding or updating.
+      selector:
+        object:
+
+update_configuration:
+  name: Update configuration
+  description: Apply a validated patch to a profile or edit a single row. Requires the current revision and an authenticated administrator.
+  fields:
+    entry_id:
+      required: true
+      selector:
+        text:
+    subentry_id:
+      required: true
+      selector:
+        text:
+    revision:
+      description: Current revision returned by Read configuration.
+      required: true
+      selector:
+        text:
+    settings:
+      description: Settings to change. Omitted settings retain their values.
+      selector:
+        object:
+    row_edit:
+      description: Edit one row without replacing the collection. Provide section, collection, operation, match when updating or removing, and values when adding or updating.
+      selector:
+        object:
