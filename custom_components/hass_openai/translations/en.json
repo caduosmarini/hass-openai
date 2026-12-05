@@ -182,11 +182,13 @@
               "data": {
                 "enabled": "Enable shortcuts",
                 "local_time": "Answer requests for the local time",
+                "music_stop_shortcuts": "Stop music",
                 "temperature_shortcuts": "Temperature shortcuts",
                 "scene_shortcuts": "Scene shortcuts"
               },
               "data_description": {
                 "local_time": "For requests such as ‘What time is it?’, answer with the Home Assistant local time.",
+                "music_stop_shortcuts": "Associate the device that hears the request with an exposed player. Requires device control and active music playback.",
                 "temperature_shortcuts": "Select a temperature sensor exposed to Assist and describe the request it should answer, such as ‘What is the living room temperature?’.",
                 "scene_shortcuts": "Set an option on an input select helper, such as ‘Turn on movie mode’. Enable **Device control** under AI tools and expose the helper to Assist."
               }
@@ -509,6 +511,12 @@
         "sentences": { "name": "Exact phrases (one per line)" },
         "source_areas": { "name": "Source areas (optional)" },
         "source_devices": { "name": "Source devices (optional)" }
+      }
+    },
+    "conversation_music_stop_shortcut": {
+      "fields": {
+        "device_id": { "name": "Source device" },
+        "entity_id": { "name": "Music player" }
       }
     },
     "conversation_scene_shortcut": {

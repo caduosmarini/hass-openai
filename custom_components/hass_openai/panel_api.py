@@ -15,6 +15,7 @@ import probatio
 from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import ai_task, conversation, websocket_api
 from homeassistant.components.input_select.const import DOMAIN as INPUT_SELECT
+from homeassistant.components.media_player.const import DOMAIN as MEDIA_PLAYER
 from homeassistant.components.select.const import ATTR_OPTIONS
 from homeassistant.components.sensor import DOMAIN as SENSOR
 from homeassistant.components.sensor import SensorDeviceClass
@@ -46,6 +47,7 @@ from .const import (
     CONF_DECISION_QUESTIONS,
     CONF_DECISIONS_ENABLED,
     CONF_DEVICE_INSTRUCTIONS,
+    CONF_MUSIC_STOP_SHORTCUTS,
     CONF_ORIGIN_RULES,
     CONF_ORIGIN_TARGET,
     CONF_ORIGIN_TEXT,
@@ -82,6 +84,7 @@ from .const import (
 from .conversation_shortcuts import (
     ConversationShortcut,
     async_eligible_shortcuts,
+    async_music_stop_target,
     conversation_shortcuts,
     exact_shortcuts,
     matches_local_time,
@@ -190,6 +193,11 @@ _PROFILE_FIELDS = {
         CONF_CONVERSATION_SHORTCUTS: {
             CONF_SHORTCUTS_ENABLED: _BOOL,
             CONF_SHORTCUT_LOCAL_TIME: _BOOL,
+            CONF_MUSIC_STOP_SHORTCUTS: _Rows(
+                {CONF_DEVICE_ID: _TEXT, CONF_ENTITY_ID: _TEXT},
+                (CONF_DEVICE_ID,),
+                (CONF_DEVICE_ID, CONF_ENTITY_ID),
+            ),
             CONF_TEMPERATURE_SHORTCUTS: _Rows(
                 _SHORTCUT_FIELDS, _SHORTCUT_IDENTITY, _REQUIRED_SHORTCUT_FIELDS
             ),
@@ -427,7 +435,7 @@ def _async_panel_indexes(hass: HomeAssistant) -> dict[str, Any]:
         ]
     )
     entities: list[dict[str, Any]] = []
-    for state in hass.states.async_all((SENSOR, INPUT_SELECT, _SCRIPT)):
+    for state in hass.states.async_all((SENSOR, INPUT_SELECT, MEDIA_PLAYER, _SCRIPT)):
         entity = {"id": state.entity_id, "name": state.name, "domain": state.domain}
         if state.domain == INPUT_SELECT:
             options = state.attributes.get(ATTR_OPTIONS, ())
@@ -626,14 +634,22 @@ async def _async_conversation_preview(
     routes = async_eligible_shortcuts(hass, shortcuts, device_id, _llm_apis(options))
     matches = exact_shortcuts(routes, text or "")
     local_time_match = not matches and matches_local_time(shortcuts, text or "")
+    music_stop = (
+        await async_music_stop_target(
+            hass, shortcuts, text, device_id, user.id, _llm_apis(options)
+        )
+        if text and not matches and not local_time_match
+        else None
+    )
     result = {
         "instruction_tokens": estimate_text_tokens(combined_instructions),
         "assist_tokens": estimate_text_tokens(inventory),
         "eligible_shortcuts": [_shortcut_display(route) for route in routes],
         "exact_shortcuts": [_shortcut_display(route) for route in matches],
         "local_time_match": local_time_match,
+        "local_music_stop": music_stop.entity_id if music_stop is not None else None,
     }
-    if text and text.strip() and not matches and not local_time_match:
+    if text and text.strip() and not matches and not local_time_match and music_stop is None:
         result["decisions"] = await _async_classify_preview(
             hass, entry, options, routes, device_id, text, instructions, origin, inventory
         )

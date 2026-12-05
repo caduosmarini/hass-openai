@@ -13,15 +13,25 @@ from homeassistant.components.conversation import ConversationInput
 from homeassistant.components.homeassistant.const import DATA_EXPOSED_ENTITIES
 from homeassistant.components.input_select import ATTR_OPTIONS
 from homeassistant.components.input_select import DOMAIN as INPUT_SELECT
+from homeassistant.components.media_player.const import (
+    ATTR_MEDIA_CONTENT_TYPE,
+    MediaPlayerEntityFeature,
+    MediaPlayerState,
+    MediaType,
+)
+from homeassistant.components.media_player.const import DOMAIN as MEDIA_PLAYER
 from homeassistant.components.sensor import DOMAIN as SENSOR
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
     ATTR_ENTITY_ID,
     ATTR_OPTION,
+    ATTR_SUPPORTED_FEATURES,
     ATTR_UNIT_OF_MEASUREMENT,
+    CONF_DEVICE_ID,
     CONF_ENTITY_ID,
     CONF_NAME,
+    SERVICE_MEDIA_STOP,
     SERVICE_SELECT_OPTION,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -32,6 +42,7 @@ from homeassistant.helpers import intent, llm
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_MUSIC_STOP_SHORTCUTS,
     CONF_ORIGIN_TEXT,
     CONF_SCENE_SHORTCUTS,
     CONF_SHORTCUT_LOCAL_TIME,
@@ -83,6 +94,22 @@ _ENGLISH_TIME = frozenset(
     }
 )
 _TIME_SENTENCES = _PORTUGUESE_TIME | _ENGLISH_TIME
+_MUSIC_STOP_SENTENCES = frozenset(
+    {
+        "para",
+        "para a musica",
+        "para por favor",
+        "parar",
+        "parar a musica",
+        "pare",
+        "pare a musica",
+        "pare por favor",
+        "pode parar a musica",
+        "stop",
+        "stop please",
+        "stop the music",
+    }
+)
 # Keep these as fallbacks so an existing shortcut can still own the phrase.
 _PORTUGUESE_TIME_ALIASES = frozenset(
     {
@@ -145,6 +172,25 @@ def _source_ids(row: Mapping[str, object], key: str) -> frozenset[str]:
     return frozenset(value.strip() for value in values)
 
 
+def _music_stop_targets(settings: Mapping[str, object]) -> dict[str, str]:
+    """Read explicit media targets keyed by the device that heard the request."""
+    rows = settings.get(CONF_MUSIC_STOP_SHORTCUTS, ())
+    if not isinstance(rows, (list, tuple)):
+        raise ValueError("Invalid music stop shortcuts")
+    targets = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ValueError("Invalid music stop shortcut")
+        device_id = _required_text(row, CONF_DEVICE_ID).strip()
+        entity_id = _required_text(row, CONF_ENTITY_ID).strip()
+        if device_id in targets:
+            raise ValueError("Configure only one music player per source device")
+        if not valid_entity_id(entity_id) or not entity_id.startswith(f"{MEDIA_PLAYER}."):
+            raise ValueError("Choose a media player for the music stop shortcut")
+        targets[device_id] = entity_id
+    return targets
+
+
 def _origins_overlap(left: ConversationShortcut, right: ConversationShortcut) -> bool:
     """Detect a shared explicit origin without assuming a device stays in an area."""
     return (
@@ -159,6 +205,7 @@ def conversation_shortcuts(
     settings: Mapping[str, object],
 ) -> tuple[ConversationShortcut, ...]:
     """Validate configured routes and their exact sentences."""
+    _music_stop_targets(settings)
     routes: list[ConversationShortcut] = []
     time_sentences = (
         _TIME_SENTENCES if settings.get(CONF_SHORTCUT_LOCAL_TIME, True) else ()
@@ -276,6 +323,50 @@ def matches_local_time(settings: Mapping[str, object], text: str) -> bool:
         and settings.get(CONF_SHORTCUT_LOCAL_TIME, True)
         and _normalize_sentence(text) in (_TIME_SENTENCES | _PORTUGUESE_TIME_ALIASES)
     )
+
+
+async def async_music_stop_target(
+    hass: HomeAssistant,
+    settings: Mapping[str, object],
+    text: str,
+    device_id: str | None,
+    user_id: str | None,
+    llm_apis: str | Sequence[str] | None,
+) -> State | None:
+    """Find the configured, exposed player if it can stop active music."""
+    selected_apis = [llm_apis] if isinstance(llm_apis, str) else llm_apis or []
+    if (
+        not device_id
+        or not settings.get(CONF_SHORTCUTS_ENABLED, False)
+        or llm.LLM_API_ASSIST not in selected_apis
+        or _normalize_sentence(text) not in _MUSIC_STOP_SENTENCES
+    ):
+        return None
+    entity_id = _music_stop_targets(settings).get(device_id)
+    if not entity_id or not hass.services.has_service(MEDIA_PLAYER, SERVICE_MEDIA_STOP):
+        return None
+    if user_id is not None:
+        user = await hass.auth.async_get_user(user_id)
+        if (
+            user is None
+            or not user.is_active
+            or not user.permissions.check_entity(entity_id, POLICY_CONTROL)
+        ):
+            return None
+    exposed = hass.data.get(DATA_EXPOSED_ENTITIES)
+    state = hass.states.get(entity_id)
+    if (
+        state is None
+        or state.state != MediaPlayerState.PLAYING
+        or state.attributes.get(ATTR_MEDIA_CONTENT_TYPE) not in (MediaType.MUSIC, MediaType.TRACK)
+        or exposed is None
+        or not exposed.async_get_should_expose(ASSISTANT, entity_id)
+    ):
+        return None
+    features = state.attributes.get(ATTR_SUPPORTED_FEATURES)
+    if isinstance(features, int) and features & MediaPlayerEntityFeature.STOP:
+        return state
+    return None
 
 
 def _response_language(hass: HomeAssistant, user_input: ConversationInput) -> str:
@@ -423,6 +514,7 @@ async def async_local_shortcut(
     user_input: ConversationInput,
     settings: Mapping[str, object],
     routes: Sequence[ConversationShortcut],
+    llm_apis: str | Sequence[str] | None,
 ) -> tuple[bool, intent.IntentResponse | None]:
     """Report a local match separately from the result of executing it."""
     if not settings.get(CONF_SHORTCUTS_ENABLED, False):
@@ -433,6 +525,40 @@ async def async_local_shortcut(
     matches = exact_shortcuts(routes, user_input.text)
     local_time = not matches and matches_local_time(settings, text)
     match_count = len(matches) + bool(local_time)
+    if not match_count and (
+        player := await async_music_stop_target(
+            hass,
+            settings,
+            text,
+            user_input.device_id,
+            user_input.context.user_id,
+            llm_apis,
+        )
+    ) is not None:
+        language = _response_language(hass, user_input)
+        portuguese = _is_portuguese(language)
+        response = intent.IntentResponse(language)
+        try:
+            await hass.services.async_call(
+                MEDIA_PLAYER,
+                SERVICE_MEDIA_STOP,
+                {ATTR_ENTITY_ID: player.entity_id},
+                blocking=True,
+                context=user_input.context,
+            )
+        except Exception as err:
+            LOGGER.warning("Conversation music stop failed (%s)", type(err).__name__)
+            response.async_set_error(
+                intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
+                "Não consegui parar a música."
+                if portuguese
+                else "I couldn't stop the music.",
+            )
+        else:
+            response.async_set_speech(
+                "Parei a música." if portuguese else "Stopped the music."
+            )
+        return True, response
     if match_count != 1:
         return bool(match_count), None
     if matches:

@@ -103,6 +103,7 @@ from .const import (
     CONF_RECOMMENDED,
     CONF_SCENE_SHORTCUTS,
     CONF_SERVICE_TIER,
+    CONF_MUSIC_STOP_SHORTCUTS,
     CONF_SHORTCUT_LOCAL_TIME,
     CONF_SHORTCUT_OPTION,
     CONF_SHORTCUT_SENTENCES,
@@ -359,6 +360,20 @@ def _conversation_shortcuts_section() -> data_entry_flow.section:
             {
                 probatio.Optional(CONF_SHORTCUTS_ENABLED, default=False): bool,
                 probatio.Optional(CONF_SHORTCUT_LOCAL_TIME, default=True): bool,
+                probatio.Optional(CONF_MUSIC_STOP_SHORTCUTS, default=list): ObjectSelector(
+                    {
+                        "fields": {
+                            CONF_DEVICE_ID: {"required": True, "selector": DeviceSelector()},
+                            CONF_ENTITY_ID: {
+                                "required": True,
+                                "selector": EntitySelector({"filter": {"domain": "media_player"}}),
+                            },
+                        },
+                        "multiple": True,
+                        "label_field": CONF_ENTITY_ID,
+                        "translation_key": "conversation_music_stop_shortcut",
+                    }
+                ),
                 probatio.Optional(CONF_TEMPERATURE_SHORTCUTS, default=list): (
                     _conversation_shortcut_selector(scene=False)
                 ),

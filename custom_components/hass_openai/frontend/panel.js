@@ -915,9 +915,19 @@ class HassOpenAIPanel extends HTMLElement {
       region("Cenas",
         "Escolha um auxiliar exposto ao Assist e a opção que ele deve receber.",
         toggle("Controle de dispositivos", this._draft.fields.device_control,
-          (value) => this._update("device_control", value), "Permite que o agente execute atalhos de cena e scripts."),
+          (value) => this._update("device_control", value), "Permite que o agente execute atalhos de mídia, de cena e scripts."),
         this._rows(key, "scene_shortcuts", {title: "Atalho de cena", fields: {}},
           (row, change) => this._shortcutRow(row, change, true), "Adicionar atalho de cena")),
+      region("Parar música",
+        "Ao ouvir “para”, o atalho interrompe a música que estiver tocando no player associado à origem. Requer Controle de dispositivos e um player exposto ao Assist.",
+        this._rows(key, "music_stop_shortcuts", {title: "Parar música", fields: {}},
+          (row, change) => el("div", {class: "grid"},
+            pick("Dispositivo de origem", row.device_id, this._deviceChoices,
+              (value) => change("device_id", value)),
+            pick("Player de música", row.entity_id,
+              namedChoices(this._entities.filter((item) => item.domain === "media_player")),
+              (value) => change("entity_id", value))),
+          "Adicionar player")),
       this._decisionRoutes(),
       this._previewSection(true),
     ];
@@ -1082,7 +1092,11 @@ class HassOpenAIPanel extends HTMLElement {
       ? el("ul", {}, routes.map((item) => el("li", {},
         item.name, item.entity_id ? " · " + item.entity_id : "", item.option ? " → " + item.option : "")))
       : el("p", {}, "Nenhum."));
-    const exact = response.exact_shortcuts ?? [];
+    const exact = [...(response.exact_shortcuts ?? [])];
+    if (response.local_time_match) exact.unshift({name: "Hora local"});
+    if (response.local_music_stop) {
+      exact.unshift({name: "Parar música", entity_id: response.local_music_stop});
+    }
     const decision = response.decisions;
     const outcome = {
       selected: "Opção que seria aplicada",
@@ -1094,8 +1108,7 @@ class HassOpenAIPanel extends HTMLElement {
     const probability = typeof decision?.probability === "number"
       ? new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1}).format(decision.probability)
       : "";
-    return el("div", {}, matches("Frases exatas",
-      response.local_time_match ? [{name: "Hora local"}, ...exact] : exact),
+    return el("div", {}, matches("Frases exatas", exact),
       matches("Atalhos disponíveis para essa origem", response.eligible_shortcuts ?? []),
       decision ? el("div", {}, el("h3", {}, "Decisions"), el("p", {}, outcome ?? ""),
         decision.selection ? el("p", {}, decision.selection.name,

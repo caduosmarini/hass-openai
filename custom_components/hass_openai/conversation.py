@@ -382,7 +382,7 @@ class OpenAIConversationEntity(
             return None, None, False
 
         local_match, response = await async_local_shortcut(
-            self.hass, user_input, settings, routes
+            self.hass, user_input, settings, routes, llm_apis
         )
         if local_match or not routes or local_only:
             return response, None, local_match
