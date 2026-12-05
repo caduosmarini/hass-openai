@@ -48,6 +48,8 @@ from .const import (
     CONF_DECISION_CHOICES,
     CONF_DECISION_QUESTIONS,
     CONF_DECISIONS_ENABLED,
+    CONF_DECISIONS_MIN_CONFIDENCE,
+    CONF_DECISIONS_TRIAGE_CONFIDENCE,
     CONF_DEVICE_INSTRUCTIONS,
     CONF_MUSIC_STOP_SHORTCUTS,
     CONF_ORIGIN_RULES,
@@ -71,6 +73,8 @@ from .const import (
     CONF_SHORTCUTS_ENABLED,
     CONF_TEMPERATURE_SHORTCUTS,
     CONF_VERBOSITY,
+    DEFAULT_DECISIONS_MIN_CONFIDENCE,
+    DEFAULT_DECISIONS_TRIAGE_CONFIDENCE,
     DOMAIN,
     REALTIME_RELAY_INHERIT,
     REALTIME_RELAY_NOISE_MODES,
@@ -104,6 +108,7 @@ from .decisions import async_evaluate_questions, conversation_questions
 from .instructions import (
     async_conversation_instructions,
     async_origin_area_id,
+    async_origin_area_name,
     async_origin_instructions,
 )
 from .realtime_settings import is_realtime_model, realtime_transcription_language
@@ -112,7 +117,7 @@ from .relay_context import (
     async_relay_context,
     estimate_text_tokens,
 )
-from .routing_choices import async_route_request
+from .routing_choices import FALLBACK_CHOICE, TRIAGE_QUESTION, async_route_request
 
 _REVISION_KEY = token_bytes(32)
 _DEVICE_CONTROL = "device_control"
@@ -160,6 +165,12 @@ def _history_limit(value: Any) -> int:
     return value
 
 
+def _decisions_min_confidence(value: Any) -> int:
+    if type(value) is not int or not 1 <= value <= 100:
+        raise ValueError("Choose a minimum confidence from 1 to 100 percent.")
+    return value
+
+
 def _relay_option(choices: tuple[str, ...]) -> probatio.Schema:
     return probatio.Schema(probatio.In((REALTIME_RELAY_INHERIT, *choices)))
 
@@ -191,6 +202,8 @@ _PROFILE_FIELDS = {
     conversation.DOMAIN: {
         **_COMMON_FIELDS,
         CONF_HISTORY_LIMIT: _history_limit,
+        CONF_DECISIONS_MIN_CONFIDENCE: _decisions_min_confidence,
+        CONF_DECISIONS_TRIAGE_CONFIDENCE: _decisions_min_confidence,
         _DEVICE_CONTROL: _BOOL,
         CONF_CONVERSATION_DECISIONS: {
             CONF_DECISIONS_ENABLED: _BOOL,
@@ -409,6 +422,8 @@ def _serialize_subentry(entry: ConfigEntry, subentry: ConfigSubentry) -> dict[st
         )
     else:
         settings[_DEVICE_CONTROL] = llm.LLM_API_ASSIST in _llm_apis(subentry.data)
+        settings.setdefault(CONF_DECISIONS_MIN_CONFIDENCE, DEFAULT_DECISIONS_MIN_CONFIDENCE)
+        settings.setdefault(CONF_DECISIONS_TRIAGE_CONFIDENCE, DEFAULT_DECISIONS_TRIAGE_CONFIDENCE)
     return result
 
 
@@ -618,32 +633,52 @@ async def _async_classify_preview(
             },
             ensure_ascii=False,
         )
-    failed = False
+    min_confidence = options.get(CONF_DECISIONS_MIN_CONFIDENCE, DEFAULT_DECISIONS_MIN_CONFIDENCE)
+    triage_confidence = options.get(
+        CONF_DECISIONS_TRIAGE_CONFIDENCE, DEFAULT_DECISIONS_TRIAGE_CONFIDENCE
+    )
+    calls = []
 
     async def evaluate(
         input_text: str, questions: Mapping[str, ai_task.EvaluationQuestion]
     ) -> dict[str, ai_task.EvaluationAnswer]:
-        nonlocal failed
+        status = "answered"
+        answers = {}
         try:
             async with asyncio.timeout(3):
-                return await async_evaluate_questions(
+                answers = await async_evaluate_questions(
                     client.with_options(max_retries=0),
                     RECOMMENDED_DECISION_MODEL,
                     input_text,
                     questions,
                     skip_refusals=True,
                 )
-        except (HomeAssistantError, TimeoutError):
-            failed = True
-            return {}
+        except TimeoutError:
+            status = "timeout"
+        except HomeAssistantError:
+            status = "error"
+        if status == "answered" and not answers:
+            status = "unanswered"
+        calls.append({
+            "stage": "triage" if TRIAGE_QUESTION in questions else "action",
+            "status": status,
+            "questions": [
+                _preview_decision_answer(question, answers.get(key))
+                for key, question in questions.items()
+            ],
+        })
+        return answers
 
     result = await async_route_request(
         text, shortcuts, evaluate, custom=routes,
         custom_instructions=settings.get("instructions", ""), custom_evidence=evidence,
         shortcut_instructions="\n\n".join(filter(None, (instructions, origin))),
+        shortcut_area=async_origin_area_name(hass, device_id) if shortcuts else None,
+        min_probability=min_confidence / 100,
+        triage_min_probability=triage_confidence / 100,
     )
     route = result.route
-    status = "error" if failed else "fallback"
+    status = "error" if any(call["status"] in {"error", "timeout"} for call in calls) else "fallback"
     selection = None
     if isinstance(route, DecisionRoute):
         selection = {"name": route.name, "kind": route.action, "entity_id": route.entity_id}
@@ -658,8 +693,33 @@ async def _async_classify_preview(
         "probability": result.probability,
         "group": result.group,
         "group_probability": result.group_probability,
+        "triage_choice": result.triage_choice,
+        "triage_probability": result.triage_probability,
         "calls": result.calls,
+        "call_details": calls,
+        "min_confidence": min_confidence,
+        "triage_confidence": triage_confidence,
     }
+
+
+def _preview_decision_answer(
+    question: ai_task.EvaluationQuestion, answer: ai_task.EvaluationAnswer | None
+) -> dict[str, Any]:
+    """Describe the returned choices without including the full prompt."""
+    if question["type"] != "choice" or not isinstance(answer, ai_task.ChoiceAnswer):
+        return {"choice": None, "options": []}
+    options = []
+    for key, description in question["criteria"].items():
+        probability = answer.probabilities.get(key)
+        if probability is not None or key == answer.choice:
+            options.append({
+                "key": key,
+                "description": "Conversa normal" if key == FALLBACK_CHOICE else description,
+                "probability": (
+                    probability if probability is not None and 0 <= probability <= 1 else None
+                ),
+            })
+    return {"choice": answer.choice, "options": options}
 
 
 async def _async_conversation_preview(

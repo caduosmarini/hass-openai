@@ -5,7 +5,7 @@ from typing import Any
 
 from homeassistant.components.conversation.const import DOMAIN as ASSISTANT
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr, llm, template
+from homeassistant.helpers import area_registry as ar, device_registry as dr, llm, template
 
 from .const import (
     CONF_AREA_INSTRUCTIONS,
@@ -51,6 +51,15 @@ def async_origin_area_id(hass: HomeAssistant, device_id: str | None) -> str | No
     """Look up the effective area of the device that sent the request."""
     if device_id and (device := dr.async_get(hass).async_get(device_id)):
         return dr.async_get_effective_area_id(hass, device)
+    return None
+
+
+@callback
+def async_origin_area_name(hass: HomeAssistant, device_id: str | None) -> str | None:
+    """Return the room name for shortcut classification."""
+    if area_id := async_origin_area_id(hass, device_id):
+        area = ar.async_get(hass).async_get_area(area_id)
+        return area.name if area else area_id
     return None
 
 

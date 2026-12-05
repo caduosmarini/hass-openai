@@ -75,6 +75,8 @@ from .const import (
     CONF_CONVERSATION_DECISIONS,
     CONF_CONVERSATION_ROUTES,
     CONF_CONVERSATION_SHORTCUTS,
+    CONF_DECISIONS_MIN_CONFIDENCE,
+    CONF_DECISIONS_TRIAGE_CONFIDENCE,
     CONF_DECISION_CHOICES,
     CONF_DECISION_QUESTIONS,
     CONF_DECISIONS_ENABLED,
@@ -987,7 +989,12 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
 
             if not errors and not recalculate and user_input[CONF_RECOMMENDED]:
                 if is_conversation:
-                    for field in (CONF_CONVERSATION_ROUTES, CONF_HISTORY_LIMIT):
+                    for field in (
+                        CONF_CONVERSATION_ROUTES,
+                        CONF_DECISIONS_MIN_CONFIDENCE,
+                        CONF_DECISIONS_TRIAGE_CONFIDENCE,
+                        CONF_HISTORY_LIMIT,
+                    ):
                         if field in options:
                             user_input[field] = options[field]
                 if self._is_new:

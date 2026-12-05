@@ -24,10 +24,14 @@ from .const import (
     CONF_CONVERSATION_DECISIONS,
     CONF_CONVERSATION_ROUTES,
     CONF_CONVERSATION_SHORTCUTS,
+    CONF_DECISIONS_MIN_CONFIDENCE,
+    CONF_DECISIONS_TRIAGE_CONFIDENCE,
     CONF_DECISION_QUESTIONS,
     CONF_DECISIONS_ENABLED,
     CONF_PRELOAD_ASSIST_ENTITIES,
     CONF_SHORTCUTS_ENABLED,
+    DEFAULT_DECISIONS_MIN_CONFIDENCE,
+    DEFAULT_DECISIONS_TRIAGE_CONFIDENCE,
     DOMAIN,
     RECOMMENDED_DECISION_MODEL,
 )
@@ -54,7 +58,11 @@ from .decisions import (
     conversation_questions,
 )
 from .entity import OpenAIBaseLLMEntity
-from .instructions import async_conversation_instructions, async_origin_instructions
+from .instructions import (
+    async_conversation_instructions,
+    async_origin_area_name,
+    async_origin_instructions,
+)
 from .routing_choices import RoutingResult, async_route_request
 
 PARALLEL_UPDATES = 0
@@ -366,6 +374,7 @@ class OpenAIConversationEntity(
             )
         except ValueError:
             shortcuts = ()
+        triage_probability, action_probability = self._shortcut_probabilities()
         result = await async_route_request(
             user_input.text,
             shortcuts,
@@ -376,6 +385,11 @@ class OpenAIConversationEntity(
             shortcut_instructions=(
                 await self._async_shortcut_instructions(user_input) if shortcuts else ""
             ),
+            shortcut_area=(
+                async_origin_area_name(self.hass, user_input.device_id) if shortcuts else None
+            ),
+            triage_min_probability=triage_probability,
+            min_probability=action_probability,
             on_triage=partial(self._record_triage, trace) if trace else None,
         )
         self._record_decision(trace, result)
@@ -415,7 +429,7 @@ class OpenAIConversationEntity(
     @staticmethod
     def _record_triage(trace: ConversationTrace, result: RoutingResult) -> None:
         trace.step(
-            "triage", group=result.group, group_probability=result.group_probability,
+            "triage", group=result.triage_choice, group_probability=result.triage_probability,
             calls=result.calls, outcome="selected" if result.group else "fallback",
         )
 
@@ -537,12 +551,16 @@ class OpenAIConversationEntity(
             self._decision_questions(question_rows) if question_rows is not None else {}
         )
         combine_questions = len(prompt_questions) < MAX_DECISIONS_QUESTIONS
+        triage_probability, action_probability = self._shortcut_probabilities()
         result = await async_route_request(
             user_input.text,
             shortcuts,
             self._routing_evaluator(trace),
             prompt_questions=prompt_questions if combine_questions else None,
             shortcut_instructions=await self._async_shortcut_instructions(user_input),
+            shortcut_area=async_origin_area_name(self.hass, user_input.device_id),
+            triage_min_probability=triage_probability,
+            min_probability=action_probability,
             on_triage=partial(self._record_triage, trace) if trace else None,
         )
         self._record_decision(trace, result)
@@ -559,6 +577,12 @@ class OpenAIConversationEntity(
             else None
         )
         return response, decisions, False
+
+    def _shortcut_probabilities(self) -> tuple[float, float]:
+        options = self.subentry.data
+        triage = options.get(CONF_DECISIONS_TRIAGE_CONFIDENCE, DEFAULT_DECISIONS_TRIAGE_CONFIDENCE)
+        action = options.get(CONF_DECISIONS_MIN_CONFIDENCE, DEFAULT_DECISIONS_MIN_CONFIDENCE)
+        return triage / 100, action / 100
 
     async def _async_shortcut_instructions(
         self, user_input: conversation.ConversationInput

@@ -1018,8 +1018,8 @@ class HassOpenAIPanel extends HTMLElement {
   async _save() {
     const settings = this._patch();
     if (!Object.keys(settings).length || this._saving) return;
-    const limit = this._content.querySelector("#history-limit");
-    if (limit && !limit.reportValidity()) return;
+    const invalidLimit = this._content.querySelector("#history-limit:invalid, [data-decisions-confidence]:invalid");
+    if (invalidLimit && !invalidLimit.reportValidity()) return;
     const profile = this._profile;
     this._saving = true;
     this._content.disabled = true;
@@ -1149,11 +1149,24 @@ class HassOpenAIPanel extends HTMLElement {
     const key = "conversation_shortcuts";
     const settings = this._draft.fields[key] ?? {};
     const set = (fieldName, value) => this._update(key, {...this._draft.fields[key], [fieldName]: value});
+    const confidence = (key, defaultValue) => {
+      const input = el("input", {"data-decisions-confidence": true, type: "number",
+        min: 1, max: 100, step: 1, required: true, oninput: () => {
+          if (input.validity.valid) this._update(key, input.valueAsNumber);
+        }});
+      input.value = this._draft.fields[key] ?? defaultValue;
+      return input;
+    };
     return [
       region("Atalhos de conversa",
         "Frases exatas rodam direto. Quando a frase é diferente, o Decisions escolhe o grupo e avalia as opções dele se necessário.",
         toggle("Ativar atalhos", settings.enabled, (value) => set("enabled", value)),
         toggle("Responder perguntas sobre a hora local", settings.local_time ?? true, (value) => set("local_time", value)),
+        el("div", {class: "grid"},
+          field("Confiança mínima da triagem (%)", confidence("decisions_triage_confidence", 55),
+            "Para seguir com a categoria escolhida pelo Decisions."),
+          field("Confiança mínima da ação (%)", confidence("decisions_min_confidence", 90),
+            "Para confirmar uma ação, inclusive quando ela pode ser escolhida na primeira chamada.")),
         toggle("Controle de dispositivos", this._draft.fields.device_control,
           (value) => this._update("device_control", value), "Permite executar atalhos de cena, de mídia e scripts.")),
       this._section("Temperatura",
@@ -1401,6 +1414,8 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   async _preview(shortcuts) {
+    const confidence = this._content.querySelector("[data-decisions-confidence]:invalid");
+    if (shortcuts && confidence && !confidence.reportValidity()) return;
     const profile = this._profile;
     const serial = ++this._previewSerial;
     const request = {
@@ -1438,20 +1453,39 @@ class HassOpenAIPanel extends HTMLElement {
       unavailable: "O cliente da OpenAI está indisponível.",
       error: "O Decisions não respondeu ou o teste expirou.",
     }[decision?.status];
-    const probability = typeof decision?.probability === "number"
-      ? new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1}).format(decision.probability)
-      : "";
-    const groupProbability = typeof decision?.group_probability === "number"
-      ? new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1}).format(decision.group_probability)
-      : "";
+    const percent = new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 3});
+    const probability = typeof decision?.probability === "number" ? percent.format(decision.probability) : "";
+    const calls = (decision?.call_details ?? []).map((call, index) => {
+      const title = call.stage === "triage" ? "Triagem" : `Escolha da ação · ${decision.group}`;
+      const error = {timeout: "Tempo limite atingido.", error: "Erro ao consultar o Decisions."}[call.status];
+      return el("div", {}, el("h4", {}, `Chamada ${index + 1} · ${title}`), error ? el("p", {}, error) :
+        call.questions.map(({choice, options}) => {
+          const selected = options.find((option) => option.key === choice);
+          const probability = selected?.probability;
+          const label = call.stage === "triage" ? decision.triage_choice : selected?.description;
+          const isTriage = call.stage === "triage";
+          const minimum = isTriage ? decision.triage_confidence : decision.min_confidence;
+          const belowMinimum = choice && choice !== "continue_conversation" && typeof probability === "number"
+            && probability < minimum / 100;
+          return el("div", {}, el("p", {}, choice ? ["Retorno · ", label || choice,
+            typeof probability === "number" ? ` · ${percent.format(probability)}` : " · sem percentual"]
+            : "Sem resposta válida para esta pergunta."),
+          belowMinimum ? el("p", {}, `Abaixo do mínimo de ${minimum}% ${isTriage ? "da triagem" : "da ação"}.`) : null,
+          options.length ? el("details", {}, el("summary", {}, "Percentuais das opções"), el("ul", {},
+            options.slice().sort((a, b) => (b.probability ?? -1) - (a.probability ?? -1)).map((option) =>
+              el("li", {}, typeof option.probability === "number" ? percent.format(option.probability) : "—",
+                " · ", option.description)))) : null);
+        }));
+    });
     return el("div", {}, matches("Frases exatas", exact),
       response.origin_without_area ? el("p", {},
         "O dispositivo de origem está sem cômodo no Home Assistant. Atalhos restritos a um cômodo só entram se também estiverem vinculados a esse dispositivo.") : null,
       matches("Atalhos disponíveis para essa origem", response.eligible_shortcuts ?? []),
       decision ? el("div", {}, el("h3", {}, "Decisions"),
         decision.calls ? el("p", {}, decision.calls === 1 ? "1 chamada" : `${decision.calls} chamadas`) : null,
-        decision.group ? el("p", {}, "Grupo escolhido · ", decision.group,
-          groupProbability ? ` · ${groupProbability}` : "") : null,
+        decision.min_confidence !== undefined ? el("p", {},
+          `Limites usados · triagem ${decision.triage_confidence}% · ação ${decision.min_confidence}%`) : null,
+        calls,
         el("p", {}, outcome ?? ""),
         decision.selection ? el("p", {}, decision.selection.name,
           probability ? ` · ${probability}` : "") : null) : null);
