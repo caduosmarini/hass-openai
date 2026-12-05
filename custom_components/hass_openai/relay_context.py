@@ -14,7 +14,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .assist_snapshot import async_assist_snapshot
 from .const import (
-    CONF_REALTIME_RELAY_PRELOAD_ASSIST_ENTITIES,
+    CONF_PRELOAD_ASSIST_ENTITIES,
     CONF_VERBOSITY,
     LOGGER,
     REALTIME_RELAY_VERBOSITY_INSTRUCTIONS,
@@ -98,7 +98,7 @@ def async_relay_context(
     )
     inventory = (
         async_assist_snapshot(hass)
-        if options.get(CONF_REALTIME_RELAY_PRELOAD_ASSIST_ENTITIES, False)
+        if options.get(CONF_PRELOAD_ASSIST_ENTITIES, False)
         else ""
     )
     return RelayContext(instructions, inventory)

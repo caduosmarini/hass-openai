@@ -60,6 +60,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.helpers.typing import VolDictType
 
 from . import create_client, get_base_url
+from .assist_snapshot import async_assist_snapshot
 from .const import (
     CONF_AREA_INSTRUCTIONS,
     CONF_BASE_URL,
@@ -77,9 +78,9 @@ from .const import (
     CONF_ORIGIN_RULES,
     CONF_ORIGIN_TARGET,
     CONF_ORIGIN_TEXT,
+    CONF_PRELOAD_ASSIST_ENTITIES,
     CONF_PRO_MODE,
     CONF_PROVIDER,
-    CONF_REALTIME_RELAY_PRELOAD_ASSIST_ENTITIES,
     CONF_RELAY_NOISE_REDUCTION,
     CONF_RELAY_SESSION_OPTIONS,
     CONF_RELAY_SPEED,
@@ -174,6 +175,7 @@ from .const import (
     UNSUPPORTED_WEB_SEARCH_MODELS,
 )
 from .decisions import conversation_questions
+from .instructions import async_conversation_instructions
 from .realtime_settings import is_realtime_model, realtime_transcription_language
 from .relay_context import (
     DATA_ECHO_CONTEXT_ESTIMATES,
@@ -617,7 +619,7 @@ class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
                 ),
                 probatio.Optional(CONF_PROMPT): TemplateSelector(),
                 probatio.Optional(
-                    CONF_REALTIME_RELAY_PRELOAD_ASSIST_ENTITIES, default=False
+                    CONF_PRELOAD_ASSIST_ENTITIES, default=False
                 ): bool,
                 probatio.Optional(CONF_AREA_INSTRUCTIONS): _origin_instructions_section(
                     AreaSelector(), "area_instruction_rule"
@@ -748,6 +750,7 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
 
         options = self.options
         errors: dict[str, str] = {}
+        is_conversation = self._subentry_type == "conversation"
 
         hass_apis: list[SelectOptionDict] = [
             SelectOptionDict(
@@ -773,17 +776,13 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                 default_name = DEFAULT_CONVERSATION_NAME
             step_schema[probatio.Required(CONF_NAME, default=default_name)] = str
 
-        if self._subentry_type == "conversation":
+        if is_conversation:
             step_schema.update(
                 {
+                    probatio.Optional(CONF_PROMPT): TemplateSelector(),
                     probatio.Optional(
-                        CONF_PROMPT,
-                        description={
-                            "suggested_value": options.get(
-                                CONF_PROMPT, llm.DEFAULT_INSTRUCTIONS_PROMPT
-                            )
-                        },
-                    ): TemplateSelector(),
+                        CONF_PRELOAD_ASSIST_ENTITIES, default=False
+                    ): bool,
                     probatio.Optional(CONF_AREA_INSTRUCTIONS): _origin_instructions_section(
                         AreaSelector(), "area_instruction_rule"
                     ),
@@ -800,6 +799,9 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                             mode=SelectSelectorMode.LIST,
                         )
                     ),
+                    probatio.Optional(
+                        CONF_RECALCULATE_TOKEN_ESTIMATE, default=False
+                    ): bool,
                 }
             )
 
@@ -842,7 +844,18 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
         )
 
         if user_input is not None:
-            if self._subentry_type == "conversation":
+            recalculate = False
+            if is_conversation:
+                recalculate = user_input.pop(CONF_RECALCULATE_TOKEN_ESTIMATE, False)
+                # Empty optional fields can be omitted from the submitted form.
+                for field in (
+                    CONF_PROMPT,
+                    CONF_AREA_INSTRUCTIONS,
+                    CONF_DEVICE_INSTRUCTIONS,
+                    CONF_PRELOAD_ASSIST_ENTITIES,
+                ):
+                    if field not in user_input:
+                        options.pop(field, None)
                 decisions = user_input.get(CONF_CONVERSATION_DECISIONS, {})
                 if decisions.get(CONF_DECISIONS_ENABLED):
                     try:
@@ -861,7 +874,7 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
             elif model in UNSUPPORTED_MODELS:
                 errors[CONF_CHAT_MODEL] = "model_not_supported"
 
-            if not errors and user_input[CONF_RECOMMENDED]:
+            if not errors and not recalculate and user_input[CONF_RECOMMENDED]:
                 if self._is_new:
                     return self.async_create_entry(
                         title=user_input.pop(CONF_NAME),
@@ -876,15 +889,38 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
             options.update(user_input)
             if CONF_LLM_HASS_API in options and CONF_LLM_HASS_API not in user_input:
                 options.pop(CONF_LLM_HASS_API)
-            if not errors:
+            if not errors and not recalculate:
                 return await self.async_step_model()
+
+        placeholders = None
+        suggested_options = options
+        if is_conversation:
+            suggested_options = {CONF_PROMPT: llm.DEFAULT_INSTRUCTIONS_PROMPT, **options}
+            prompt = options.get(CONF_PROMPT)
+            try:
+                instructions = async_conversation_instructions(self.hass, prompt)
+            except TemplateError:
+                instructions = prompt or llm.DEFAULT_INSTRUCTIONS_PROMPT
+            inventory = (
+                async_assist_snapshot(self.hass, for_conversation=True)
+                if options.get(CONF_PRELOAD_ASSIST_ENTITIES)
+                else ""
+            )
+            instruction_tokens = estimate_text_tokens(instructions)
+            assist_tokens = estimate_text_tokens(inventory)
+            placeholders = {
+                "startup_tokens": str(instruction_tokens + assist_tokens),
+                "instruction_tokens": str(instruction_tokens),
+                "assist_tokens": str(assist_tokens),
+            }
 
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                probatio.Schema(step_schema), options
+                probatio.Schema(step_schema), suggested_options
             ),
             errors=errors,
+            description_placeholders=placeholders,
         )
 
     async def async_step_model(

@@ -3,8 +3,9 @@
 from collections.abc import Mapping
 from typing import Any
 
+from homeassistant.components.conversation.const import DOMAIN as ASSISTANT
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, llm, template
 
 from .const import (
     CONF_AREA_INSTRUCTIONS,
@@ -12,7 +13,37 @@ from .const import (
     CONF_ORIGIN_RULES,
     CONF_ORIGIN_TARGET,
     CONF_ORIGIN_TEXT,
+    DOMAIN,
 )
+
+
+@callback
+def async_conversation_instructions(
+    hass: HomeAssistant,
+    prompt: str | None,
+    *,
+    llm_context: llm.LLMContext | None = None,
+    user_name: str | None = None,
+    decisions: Mapping[str, str | float | None] | None = None,
+) -> str:
+    """Render the conversation prompt for a turn or for a setup preview."""
+    if llm_context is None:
+        llm_context = llm.LLMContext(
+            platform=DOMAIN,
+            context=None,
+            language=hass.config.language,
+            assistant=ASSISTANT,
+            device_id=None,
+        )
+    return template.Template(prompt or llm.DEFAULT_INSTRUCTIONS_PROMPT, hass).async_render(
+        {
+            "ha_name": hass.config.location_name,
+            "user_name": user_name,
+            "llm_context": llm_context,
+            "decisao": decisions if decisions is not None else {},
+        },
+        parse_result=False,
+    )
 
 
 @callback

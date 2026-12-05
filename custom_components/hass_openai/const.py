@@ -72,7 +72,7 @@ REALTIME_RELAY_VERBOSITY_INSTRUCTIONS = {
 }
 CONF_RELAY_TOKEN = "relay_token"
 CONF_RELAY_TOKEN_HASH = "relay_token_hash"
-CONF_REALTIME_RELAY_PRELOAD_ASSIST_ENTITIES = "preload_assist_entities"
+CONF_PRELOAD_ASSIST_ENTITIES = "preload_assist_entities"
 CONF_RELAY_SESSION_OPTIONS = "session_options"
 CONF_RELAY_VOICE = "voice"
 CONF_RELAY_SPEED = "speed"

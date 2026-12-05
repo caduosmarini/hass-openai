@@ -71,6 +71,12 @@ Responda normalmente.
 
 Para uma pergunta de sim ou não, deixe **Opções** em branco. O valor será a probabilidade estimada de “sim”, de 0 a 1. Por exemplo, para a variável `pediu_detalhes`, use `{% if (decisao.get('pediu_detalhes') | float(0)) >= 0.8 %}`. Se a avaliação falhar ou exceder três segundos, a conversa segue com as respostas da avaliação sem valor. Se o template não puder ser renderizado, o agente usa as instruções padrão do Home Assistant.
 
+## Inventário e estimativa de tokens no agente de conversa
+
+Ao adicionar ou reconfigurar um **Agente de conversa**, ative **Incluir inventário do Assist** para enviar ao modelo os IDs, nomes, apelidos e estados das entidades expostas ao Assist, agrupadas por cômodo. O inventário é atualizado a cada pedido e inclui a opção selecionada dos ajudantes `input_select`. O agente consulta as ferramentas disponíveis quando precisa de dados mais recentes ou quando vai executar um comando.
+
+A tela estima os tokens das instruções gerais e do inventário. Para recalcular com as alterações do formulário, marque **Atualizar estimativa de tokens** e envie o formulário. As instruções específicas da origem, as ferramentas e o histórico contribuem para o total enviado ao modelo durante a conversa.
+
 ## Áudio com ElevenLabs
 
 1. Na entrada **OpenAI Personalizado**, abra **Reconfigurar** e informe a **Chave de API da ElevenLabs**. A chave também pode ser informada ao instalar a integração. Se a URL da OpenAI continuar a mesma, o campo da chave principal pode ficar vazio para manter o valor salvo.

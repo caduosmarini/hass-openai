@@ -1,33 +1,56 @@
 """Conversation support for OpenAI."""
 
 import asyncio
+from functools import partial
 import logging
+import re
 from typing import Literal, cast, override
 
+from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import ai_task, conversation
+from homeassistant.components.homeassistant.llm import DYNAMIC_CONTEXT_PROMPT
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, TemplateError
-from homeassistant.helpers import llm, template
+from homeassistant.helpers import llm
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import OpenAIConfigEntry
+from .assist_snapshot import async_assist_snapshot
 from .const import (
     CONF_CONVERSATION_DECISIONS,
     CONF_DECISION_QUESTIONS,
     CONF_DECISIONS_ENABLED,
+    CONF_PRELOAD_ASSIST_ENTITIES,
     DOMAIN,
     RECOMMENDED_DECISION_MODEL,
 )
 from .decisions import async_evaluate_questions, conversation_questions
 from .entity import OpenAIBaseLLMEntity
-from .instructions import async_origin_instructions
+from .instructions import async_conversation_instructions, async_origin_instructions
 
 PARALLEL_UPDATES = 0
 _LOGGER = logging.getLogger(__name__)
 _DECISIONS_TIMEOUT = 3
 _TURN_PROMPT_PLACEHOLDER = "__HASS_OPENAI_TURN_INSTRUCTIONS__"
+_CORE_ASSIST_CONTEXT = re.compile(
+    rf"^{re.escape(DYNAMIC_CONTEXT_PROMPT)}\n"
+    r"Static Context: An overview of the areas and the devices in this smart home:\n"
+    r"(?:^- (?:areas|domain|names):[^\n]*(?:\n|$)(?:^(?:[ \t]+[^\n]*)?\n)*)+",
+    re.MULTILINE,
+)
+
+
+def _with_assist_snapshot(prompt: str, api_prompt: str, snapshot: str) -> str:
+    """Replace Core's known Assist inventory on the provider copy of the prompt."""
+    if api_prompt and (match := _CORE_ASSIST_CONTEXT.search(api_prompt)):
+        api_prompt_with_snapshot = (
+            api_prompt[: match.start()] + snapshot + "\n" + api_prompt[match.end() :]
+        )
+        if f"\n{api_prompt}" in prompt:
+            return prompt.replace(f"\n{api_prompt}", f"\n{api_prompt_with_snapshot}", 1)
+    return f"{prompt}\n\n{snapshot}"
 
 
 async def async_setup_entry(
@@ -94,6 +117,7 @@ class OpenAIConversationEntity(
         evaluate = decision_options.get(CONF_DECISIONS_ENABLED, False)
         question_rows = decision_options.get(CONF_DECISION_QUESTIONS, [])
         render_per_turn = evaluate or bool(question_rows)
+        preload_assist = options.get(CONF_PRELOAD_ASSIST_ENTITIES, False)
         prompt = options.get(CONF_PROMPT) or llm.DEFAULT_INSTRUCTIONS_PROMPT
 
         # Core can reuse the system prompt when tools are enabled. Keep a stable
@@ -115,19 +139,37 @@ class OpenAIConversationEntity(
             return err.as_conversation_result()
 
         system_prompt = None
-        if render_per_turn:
-            decisions = (
-                await self._async_get_decisions(user_input.text, question_rows)
-                if evaluate
-                else {}
-            )
-            instructions = await self._async_render_instructions(
-                prompt, llm_context, decisions
-            )
+        if render_per_turn or preload_assist:
+            user_id = llm_context.context.user_id if llm_context.context else None
+            user = await self.hass.auth.async_get_user(user_id) if user_id else None
             core_prompt = cast(conversation.SystemContent, chat_log.content[0]).content
-            system_prompt = instructions + core_prompt.removeprefix(
-                _TURN_PROMPT_PLACEHOLDER
-            )
+            if preload_assist and (user is not None or not user_id):
+                snapshot = async_assist_snapshot(
+                    self.hass,
+                    for_conversation=True,
+                    can_read=partial(user.permissions.check_entity, key=POLICY_READ)
+                    if user is not None
+                    else None,
+                )
+                if snapshot:
+                    api_prompt = chat_log.llm_api.api_prompt if chat_log.llm_api else ""
+                    core_prompt = _with_assist_snapshot(core_prompt, api_prompt, snapshot)
+            if render_per_turn:
+                decisions = (
+                    await self._async_get_decisions(user_input.text, question_rows)
+                    if evaluate
+                    else {}
+                )
+                instructions = self._render_instructions(
+                    prompt,
+                    llm_context,
+                    decisions,
+                    user.name if user is not None else None,
+                )
+                core_prompt = instructions + core_prompt.removeprefix(
+                    _TURN_PROMPT_PLACEHOLDER
+                )
+            system_prompt = core_prompt
 
         await self._async_handle_chat_log(
             chat_log,
@@ -178,34 +220,31 @@ class OpenAIConversationEntity(
                 decisions[name] = answer.noul
         return decisions
 
-    async def _async_render_instructions(
+    def _render_instructions(
         self,
         prompt: str,
         llm_context: llm.LLMContext,
         decisions: dict[str, str | float | None],
+        user_name: str | None,
     ) -> str:
         """Render this turn's instructions with the standard HA variables."""
-        user_name = None
-        if llm_context.context and llm_context.context.user_id:
-            user = await self.hass.auth.async_get_user(llm_context.context.user_id)
-            if user is not None:
-                user_name = user.name
-
-        variables = {
-            "ha_name": self.hass.config.location_name,
-            "user_name": user_name,
-            "llm_context": llm_context,
-            "decisao": decisions,
-        }
         try:
-            return template.Template(prompt, self.hass).async_render(
-                variables, parse_result=False
+            return async_conversation_instructions(
+                self.hass,
+                prompt,
+                llm_context=llm_context,
+                user_name=user_name,
+                decisions=decisions,
             )
         except TemplateError:
             _LOGGER.warning(
                 "Could not render Decisions instructions for %s; using default instructions",
                 self.entity_id,
             )
-            return template.Template(
-                llm.DEFAULT_INSTRUCTIONS_PROMPT, self.hass
-            ).async_render(variables, parse_result=False)
+            return async_conversation_instructions(
+                self.hass,
+                None,
+                llm_context=llm_context,
+                user_name=user_name,
+                decisions=decisions,
+            )

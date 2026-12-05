@@ -119,11 +119,14 @@
             },
             "step": {
                 "init": {
+                    "description": "**Estimativa de tokens iniciais · {startup_tokens}**\n\n- Instruções gerais · {instruction_tokens}\n- Inventário do Assist · {assist_tokens}\n\nA estimativa usa um token a cada quatro caracteres de texto. As instruções do cômodo e do dispositivo de origem, as ferramentas e as mensagens anteriores podem aumentar esse total quando o agente rodar.",
                     "data": {
                         "chat_model": "Modelo",
                         "llm_hass_api": "Ferramentas de IA",
                         "max_tokens": "M\u00e1ximo de tokens a retornar na resposta",
                         "prompt": "Instruções gerais",
+                        "preload_assist_entities": "Incluir inventário do Assist",
+                        "recalculate_token_estimate": "Atualizar estimativa de tokens",
                         "recommended": "Configura\u00e7\u00f5es recomendadas do modelo",
                         "store_responses": "Armazenar solicita\u00e7\u00f5es e respostas na OpenAI",
                         "temperature": "Temperatura",
@@ -133,6 +136,8 @@
                         "chat_model": "Selecione um modelo ou digite um ID compatível. A disponibilidade depende do provedor e da conta.",
                         "llm_hass_api": "**Controle de dispositivos** acessa apenas as entidades que voc\u00ea exp\u00f5e aos assistentes de voz. **Home Assistant** acessa tudo e s\u00f3 funciona para administradores, n\u00e3o para dispositivos de assistente de voz.",
                         "prompt": "Estas instruções valem para todos os pedidos e aceitam Jinja. Por exemplo, `llm_context.device_id` identifica o dispositivo que enviou o pedido e `area_id(llm_context.device_id)` consulta a área à qual ele está associado. Use as seções abaixo para adicionar instruções sem escrever um template.",
+                        "preload_assist_entities": "Inclui no contexto do modelo os IDs, nomes, apelidos e estados atuais das entidades expostas ao Assist, agrupadas por cômodo. Estados com texto livre ficam disponíveis para consulta sob demanda.",
+                        "recalculate_token_estimate": "Marque e envie o formulário para recalcular com os valores preenchidos, sem salvar.",
                         "recommended": "Usa os parâmetros padrão do modelo selecionado. Desative para personalizar parâmetros e ferramentas.",
                         "store_responses": "Se habilitado, as solicita\u00e7\u00f5es e respostas s\u00e3o armazenadas pela OpenAI e ficam vis\u00edveis nos logs do seu dashboard da OpenAI"
                     },

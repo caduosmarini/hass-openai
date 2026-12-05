@@ -151,12 +151,15 @@
       },
       "step": {
         "init": {
+          "description": "**Estimated initial tokens · {startup_tokens}**\n\n- General instructions · {instruction_tokens}\n- Assist inventory · {assist_tokens}\n\nThe estimate uses one token per four text characters. Instructions for the source area and device, tools, and previous messages can add to this total when the agent runs.",
           "data": {
             "chat_model": "Model",
             "llm_hass_api": "AI tools",
             "max_tokens": "Maximum tokens to return in response",
             "name": "Name",
             "prompt": "General instructions",
+            "preload_assist_entities": "Include Assist inventory",
+            "recalculate_token_estimate": "Refresh token estimate",
             "recommended": "Recommended model settings",
             "store_responses": "Store requests and responses in OpenAI",
             "temperature": "Temperature",
@@ -166,6 +169,8 @@
             "chat_model": "Select a model or enter a compatible model ID. Availability depends on your provider and account.",
             "llm_hass_api": "**Device control** only accesses the entities you expose to voice assistants. **Home Assistant** accesses everything and only works for administrators, not voice assistant devices.",
             "prompt": "These instructions apply to every request and can use Jinja. For example, `llm_context.device_id` identifies the device that sent the request, and `area_id(llm_context.device_id)` finds its area when that device is assigned to one. Use the sections below to add instructions without writing a template.",
+            "preload_assist_entities": "Adds the IDs, names, aliases, and current states of entities exposed to Assist to the model's context, grouped by area. Free-form states remain available through live queries.",
+            "recalculate_token_estimate": "Turn this on and submit to refresh the estimate using the form's values without saving.",
             "recommended": "Use the default parameters for the selected model. Turn off to customize parameters and tools.",
             "store_responses": "If enabled, requests and responses are stored by OpenAI and visible in your OpenAI dashboard logs"
           },
