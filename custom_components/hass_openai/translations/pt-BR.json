@@ -149,13 +149,13 @@
                             "data": {
                                 "enabled": "Ativar atalhos",
                                 "local_time": "Responder perguntas sobre a hora local",
-                                "music_stop_shortcuts": "Parar música",
+                                "music_stop_shortcuts": "Controles de música",
                                 "temperature_shortcuts": "Atalhos de temperatura",
                                 "scene_shortcuts": "Atalhos de cena"
                             },
                             "data_description": {
                                 "local_time": "Em pedidos como ‘Que horas são?’, responde com a hora local do Home Assistant.",
-                                "music_stop_shortcuts": "Associe o dispositivo que ouve o pedido a um player exposto ao Assist. Requer controle de dispositivos e música tocando.",
+                                "music_stop_shortcuts": "Vincule o dispositivo de origem a um player exposto ao Assist. Com Controle de dispositivos ativo, diga ‘para’, ‘próxima música’, ‘música anterior’, ‘pausa’ ou ‘retoma a música’.",
                                 "temperature_shortcuts": "Escolha um sensor de temperatura exposto ao Assist e descreva o pedido que ele deve responder, como ‘Qual é a temperatura da sala?’.",
                                 "scene_shortcuts": "Selecione uma opção de um auxiliar de seleção, em pedidos como ‘Ativar modo cinema’. Ative **Controle de dispositivos** em Ferramentas de IA e exponha o auxiliar ao Assist."
                             }

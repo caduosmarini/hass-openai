@@ -31,6 +31,10 @@ from homeassistant.const import (
     CONF_DEVICE_ID,
     CONF_ENTITY_ID,
     CONF_NAME,
+    SERVICE_MEDIA_NEXT_TRACK,
+    SERVICE_MEDIA_PAUSE,
+    SERVICE_MEDIA_PLAY,
+    SERVICE_MEDIA_PREVIOUS_TRACK,
     SERVICE_MEDIA_STOP,
     SERVICE_SELECT_OPTION,
     STATE_UNAVAILABLE,
@@ -94,22 +98,6 @@ _ENGLISH_TIME = frozenset(
     }
 )
 _TIME_SENTENCES = _PORTUGUESE_TIME | _ENGLISH_TIME
-_MUSIC_STOP_SENTENCES = frozenset(
-    {
-        "para",
-        "para a musica",
-        "para por favor",
-        "parar",
-        "parar a musica",
-        "pare",
-        "pare a musica",
-        "pare por favor",
-        "pode parar a musica",
-        "stop",
-        "stop please",
-        "stop the music",
-    }
-)
 # Keep these as fallbacks so an existing shortcut can still own the phrase.
 _PORTUGUESE_TIME_ALIASES = frozenset(
     {
@@ -126,6 +114,67 @@ _TEMPERATURE_UNITS = {
 }
 
 type ShortcutKind = Literal["temperature", "scene"]
+
+
+@dataclass(frozen=True, slots=True)
+class MusicAction:
+    """An exact music command with a required player state and capability."""
+
+    service: str
+    feature: MediaPlayerEntityFeature
+    label: str
+    speech_pt: str
+    speech_en: str
+    phrases: tuple[str, ...]
+    state: MediaPlayerState = MediaPlayerState.PLAYING
+
+
+_MUSIC_ACTIONS = (
+    MusicAction(
+        SERVICE_MEDIA_STOP, MediaPlayerEntityFeature.STOP,
+        "Parar música", "Parei a música.", "Stopped the music.",
+        (
+            "para", "para a musica", "para por favor", "parar", "parar a musica",
+            "pare", "pare a musica", "pare por favor", "pode parar a musica",
+            "stop", "stop please", "stop the music",
+        ),
+    ),
+    MusicAction(
+        SERVICE_MEDIA_NEXT_TRACK, MediaPlayerEntityFeature.NEXT_TRACK,
+        "Próxima faixa", "Pulei para a próxima faixa.", "Skipped to the next track.",
+        (
+            "proxima", "proxima faixa", "proxima musica", "vai para a proxima musica",
+            "passa para a proxima faixa", "passa para a proxima musica", "pula essa",
+            "pula essa musica", "pula a musica", "pule a musica", "next track", "skip this song",
+        ),
+    ),
+    MusicAction(
+        SERVICE_MEDIA_PREVIOUS_TRACK, MediaPlayerEntityFeature.PREVIOUS_TRACK,
+        "Faixa anterior", "Voltei para a faixa anterior.", "Went to the previous track.",
+        (
+            "anterior", "faixa anterior", "musica anterior", "volta uma",
+            "volta para a faixa anterior", "volta para a musica anterior",
+            "volte para a musica anterior", "previous track", "previous song",
+        ),
+    ),
+    MusicAction(
+        SERVICE_MEDIA_PAUSE, MediaPlayerEntityFeature.PAUSE,
+        "Pausar música", "Pausei a música.", "Paused the music.",
+        ("pausa", "pausa a musica", "pausar a musica", "pause a musica", "pause the music"),
+    ),
+    MusicAction(
+        SERVICE_MEDIA_PLAY, MediaPlayerEntityFeature.PLAY,
+        "Retomar música", "Retomei a música.", "Resumed the music.",
+        (
+            "retoma a musica", "retomar a musica", "retome a musica", "continua a musica",
+            "continue a musica", "despausa a musica", "resume the music",
+        ),
+        state=MediaPlayerState.PAUSED,
+    ),
+)
+_MUSIC_ACTION_BY_PHRASE = {
+    phrase: action for action in _MUSIC_ACTIONS for phrase in action.phrases
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,21 +221,21 @@ def _source_ids(row: Mapping[str, object], key: str) -> frozenset[str]:
     return frozenset(value.strip() for value in values)
 
 
-def _music_stop_targets(settings: Mapping[str, object]) -> dict[str, str]:
+def _music_targets(settings: Mapping[str, object]) -> dict[str, str]:
     """Read explicit media targets keyed by the device that heard the request."""
     rows = settings.get(CONF_MUSIC_STOP_SHORTCUTS, ())
     if not isinstance(rows, (list, tuple)):
-        raise ValueError("Invalid music stop shortcuts")
+        raise ValueError("Invalid music shortcuts")
     targets = {}
     for row in rows:
         if not isinstance(row, Mapping):
-            raise ValueError("Invalid music stop shortcut")
+            raise ValueError("Invalid music shortcut")
         device_id = _required_text(row, CONF_DEVICE_ID).strip()
         entity_id = _required_text(row, CONF_ENTITY_ID).strip()
         if device_id in targets:
             raise ValueError("Configure only one music player per source device")
         if not valid_entity_id(entity_id) or not entity_id.startswith(f"{MEDIA_PLAYER}."):
-            raise ValueError("Choose a media player for the music stop shortcut")
+            raise ValueError("Choose a media player for the music shortcut")
         targets[device_id] = entity_id
     return targets
 
@@ -205,7 +254,7 @@ def conversation_shortcuts(
     settings: Mapping[str, object],
 ) -> tuple[ConversationShortcut, ...]:
     """Validate configured routes and their exact sentences."""
-    _music_stop_targets(settings)
+    _music_targets(settings)
     routes: list[ConversationShortcut] = []
     time_sentences = (
         _TIME_SENTENCES if settings.get(CONF_SHORTCUT_LOCAL_TIME, True) else ()
@@ -325,25 +374,26 @@ def matches_local_time(settings: Mapping[str, object], text: str) -> bool:
     )
 
 
-async def async_music_stop_target(
+async def async_music_shortcut(
     hass: HomeAssistant,
     settings: Mapping[str, object],
     text: str,
     device_id: str | None,
     user_id: str | None,
     llm_apis: str | Sequence[str] | None,
-) -> State | None:
-    """Find the configured, exposed player if it can stop active music."""
+) -> tuple[MusicAction, State] | None:
+    """Resolve an exact command against the configured player's current state."""
     selected_apis = [llm_apis] if isinstance(llm_apis, str) else llm_apis or []
+    action = _MUSIC_ACTION_BY_PHRASE.get(_normalize_sentence(text))
     if (
         not device_id
         or not settings.get(CONF_SHORTCUTS_ENABLED, False)
         or llm.LLM_API_ASSIST not in selected_apis
-        or _normalize_sentence(text) not in _MUSIC_STOP_SENTENCES
+        or action is None
     ):
         return None
-    entity_id = _music_stop_targets(settings).get(device_id)
-    if not entity_id or not hass.services.has_service(MEDIA_PLAYER, SERVICE_MEDIA_STOP):
+    entity_id = _music_targets(settings).get(device_id)
+    if not entity_id or not hass.services.has_service(MEDIA_PLAYER, action.service):
         return None
     if user_id is not None:
         user = await hass.auth.async_get_user(user_id)
@@ -357,15 +407,15 @@ async def async_music_stop_target(
     state = hass.states.get(entity_id)
     if (
         state is None
-        or state.state != MediaPlayerState.PLAYING
+        or state.state != action.state
         or state.attributes.get(ATTR_MEDIA_CONTENT_TYPE) not in (MediaType.MUSIC, MediaType.TRACK)
         or exposed is None
         or not exposed.async_get_should_expose(ASSISTANT, entity_id)
     ):
         return None
     features = state.attributes.get(ATTR_SUPPORTED_FEATURES)
-    if isinstance(features, int) and features & MediaPlayerEntityFeature.STOP:
-        return state
+    if isinstance(features, int) and features & action.feature:
+        return action, state
     return None
 
 
@@ -526,7 +576,7 @@ async def async_local_shortcut(
     local_time = not matches and matches_local_time(settings, text)
     match_count = len(matches) + bool(local_time)
     if not match_count and (
-        player := await async_music_stop_target(
+        music_shortcut := await async_music_shortcut(
             hass,
             settings,
             text,
@@ -535,28 +585,33 @@ async def async_local_shortcut(
             llm_apis,
         )
     ) is not None:
+        action, player = music_shortcut
         language = _response_language(hass, user_input)
         portuguese = _is_portuguese(language)
         response = intent.IntentResponse(language)
         try:
             await hass.services.async_call(
                 MEDIA_PLAYER,
-                SERVICE_MEDIA_STOP,
+                action.service,
                 {ATTR_ENTITY_ID: player.entity_id},
                 blocking=True,
                 context=user_input.context,
             )
         except Exception as err:
-            LOGGER.warning("Conversation music stop failed (%s)", type(err).__name__)
+            LOGGER.warning(
+                "Conversation music action %s failed (%s)",
+                action.service,
+                type(err).__name__,
+            )
             response.async_set_error(
                 intent.IntentResponseErrorCode.FAILED_TO_HANDLE,
-                "Não consegui parar a música."
+                "Não consegui controlar a reprodução."
                 if portuguese
-                else "I couldn't stop the music.",
+                else "I couldn't control playback.",
             )
         else:
             response.async_set_speech(
-                "Parei a música." if portuguese else "Stopped the music."
+                action.speech_pt if portuguese else action.speech_en
             )
         return True, response
     if match_count != 1:

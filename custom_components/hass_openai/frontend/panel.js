@@ -955,9 +955,9 @@ class HassOpenAIPanel extends HTMLElement {
         "Escolha um auxiliar exposto ao Assist e a opção que ele deve receber.",
         this._rows(key, "scene_shortcuts", {title: "Atalho de cena", fields: {}},
           (row, change) => this._shortcutRow(row, change, true), "Adicionar atalho de cena")),
-      this._section("Parar música",
-        "Ao ouvir “para”, o atalho interrompe a música que estiver tocando no player associado à origem. Requer Controle de dispositivos e um player exposto ao Assist.",
-        this._rows(key, "music_stop_shortcuts", {title: "Parar música", fields: {}},
+      this._section("Controles de música",
+        "Vincule um player exposto ao Assist ao dispositivo que ouve o pedido. Com Controle de dispositivos ativo, diga “para”, “próxima música”, “música anterior”, “pausa” ou “retoma a música”.",
+        this._rows(key, "music_stop_shortcuts", {title: "Player vinculado", fields: {}},
           (row, change) => el("div", {class: "grid"},
             pick("Dispositivo de origem", row.device_id, this._deviceChoices,
               (value) => change("device_id", value)),
@@ -1131,9 +1131,7 @@ class HassOpenAIPanel extends HTMLElement {
       : el("p", {}, "Nenhum."));
     const exact = [...(response.exact_shortcuts ?? [])];
     if (response.local_time_match) exact.unshift({name: "Hora local"});
-    if (response.local_music_stop) {
-      exact.unshift({name: "Parar música", entity_id: response.local_music_stop});
-    }
+    if (response.local_music_shortcut) exact.unshift(response.local_music_shortcut);
     const decision = response.decisions;
     const outcome = {
       selected: "Opção que seria aplicada",

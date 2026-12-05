@@ -85,7 +85,7 @@ from .const import (
 from .conversation_shortcuts import (
     ConversationShortcut,
     async_eligible_shortcuts,
-    async_music_stop_target,
+    async_music_shortcut,
     conversation_shortcuts,
     exact_shortcuts,
     matches_local_time,
@@ -643,8 +643,8 @@ async def _async_conversation_preview(
     routes = async_eligible_shortcuts(hass, shortcuts, device_id, _llm_apis(options))
     matches = exact_shortcuts(routes, text or "")
     local_time_match = not matches and matches_local_time(shortcuts, text or "")
-    music_stop = (
-        await async_music_stop_target(
+    music_shortcut = (
+        await async_music_shortcut(
             hass, shortcuts, text, device_id, user.id, _llm_apis(options)
         )
         if text and not matches and not local_time_match
@@ -656,9 +656,11 @@ async def _async_conversation_preview(
         "eligible_shortcuts": [_shortcut_display(route) for route in routes],
         "exact_shortcuts": [_shortcut_display(route) for route in matches],
         "local_time_match": local_time_match,
-        "local_music_stop": music_stop.entity_id if music_stop is not None else None,
     }
-    if text and text.strip() and not matches and not local_time_match and music_stop is None:
+    if music_shortcut is not None:
+        action, player = music_shortcut
+        result["local_music_shortcut"] = {"name": action.label, "entity_id": player.entity_id}
+    elif text and text.strip() and not matches and not local_time_match:
         result["decisions"] = await _async_classify_preview(
             hass, entry, options, routes, device_id, text, instructions, origin, inventory
         )
