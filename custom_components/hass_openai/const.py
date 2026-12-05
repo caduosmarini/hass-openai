@@ -24,8 +24,62 @@ DEFAULT_ELEVENLABS_TTS_MODEL = "eleven_flash_v2_5"
 
 REALTIME_RELAY_PATH = "/api/hass_openai/realtime"
 REALTIME_RELAY_SUBENTRY_TYPE = "realtime_relay"
+REALTIME_RELAY_INHERIT = "inherit"
+REALTIME_RELAY_MODELS = (
+    "gpt-realtime-2.1-mini",
+    "gpt-realtime-2.1",
+    "gpt-realtime-2",
+    "gpt-realtime-1.5",
+)
+REALTIME_RELAY_VOICES = (
+    "alloy",
+    "ash",
+    "ballad",
+    "coral",
+    "echo",
+    "sage",
+    "shimmer",
+    "verse",
+    "marin",
+    "cedar",
+)
+REALTIME_RELAY_REASONING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
+REALTIME_RELAY_NOISE_MODES = ("off", "near_field", "far_field")
+REALTIME_RELAY_TRANSCRIPTION_MODELS = (
+    "gpt-transcribe",
+    "gpt-realtime-whisper",
+    "gpt-live-transcribe",
+    "gpt-4o-transcribe",
+    "gpt-4o-mini-transcribe",
+)
+DEFAULT_REALTIME_RELAY_VERBOSITY = "instructions"
+REALTIME_RELAY_VERBOSITY_INSTRUCTIONS = {
+    DEFAULT_REALTIME_RELAY_VERBOSITY: "",
+    "low": (
+        "By default, say only the requested information in one short sentence. "
+        "Confirm successful device actions in at most five words. "
+        "Give more detail when explicitly asked."
+    ),
+    "medium": (
+        "By default, answer directly in one or two short sentences. "
+        "Include enough context to make the answer clear."
+    ),
+    "high": (
+        "By default, give a fuller spoken answer when the question warrants it. "
+        "Include relevant context or steps, even if that takes more than two sentences. "
+        "Keep routine device confirmations brief."
+    ),
+}
 CONF_RELAY_TOKEN = "relay_token"
 CONF_RELAY_TOKEN_HASH = "relay_token_hash"
+CONF_REALTIME_RELAY_PRELOAD_ASSIST_ENTITIES = "preload_assist_entities"
+CONF_RELAY_SESSION_OPTIONS = "session_options"
+CONF_RELAY_VOICE = "voice"
+CONF_RELAY_SPEED = "speed"
+CONF_RELAY_NOISE_REDUCTION = "noise_reduction"
+CONF_RELAY_TRANSCRIPTION_MODEL = "transcription_model"
+CONF_RELAY_TRANSCRIPTION_LANGUAGE = "transcription_language"
+CONF_RELAY_TRANSCRIPTION_KEYWORDS = "transcription_keywords"
 
 PROVIDER_OPENAI = "openai"
 PROVIDER_ELEVENLABS = "elevenlabs"

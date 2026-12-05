@@ -1,12 +1,12 @@
 """Relay Realtime voice sessions and apply Home Assistant instructions."""
 
 import asyncio
+from collections.abc import Callable, Mapping
 from hashlib import sha256
 from hmac import compare_digest
 import json
 import logging
-import re
-from types import SimpleNamespace
+from typing import Any
 from urllib.parse import urlencode
 
 from aiohttp import WSMsgType, web
@@ -15,24 +15,29 @@ from websockets.exceptions import WebSocketException
 
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_API_KEY, CONF_DEVICE_ID, CONF_PROMPT
+from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import TemplateError
-from homeassistant.helpers import template
 
 from .const import (
     CONF_BASE_URL,
+    CONF_CHAT_MODEL,
+    CONF_RELAY_SESSION_OPTIONS,
     CONF_RELAY_TOKEN_HASH,
     DEFAULT_BASE_URL,
     DOMAIN,
     LOGGER,
+    REALTIME_RELAY_INHERIT,
     REALTIME_RELAY_PATH,
     REALTIME_RELAY_SUBENTRY_TYPE,
 )
-from .instructions import async_origin_instructions
+from .realtime_settings import apply_realtime_session_options, is_realtime_model
+from .relay_context import (
+    DATA_ECHO_CONTEXT_ESTIMATES,
+    EchoContextEstimate,
+    async_relay_context,
+)
 
 _OPENAI_REALTIME_URL = "wss://api.openai.com/v1/realtime"
-_REALTIME_MODEL = re.compile(r"gpt-realtime(?:-[a-z0-9][a-z0-9.-]{0,63})?")
 _MAX_MESSAGE_SIZE = 1024 * 1024
 _OPEN_TIMEOUT = 8
 _CLOSE_TIMEOUT = 2
@@ -89,8 +94,15 @@ class RealtimeRelayView(HomeAssistantView):
         ):
             raise web.HTTPUnauthorized()
 
-        model = request.query.get("model", "gpt-realtime")
-        if not _REALTIME_MODEL.fullmatch(model):
+        options = subentry.data
+        session_options = options.get(CONF_RELAY_SESSION_OPTIONS, {})
+        configured_model = session_options.get(CONF_CHAT_MODEL)
+        model = (
+            configured_model
+            if configured_model and configured_model != REALTIME_RELAY_INHERIT
+            else request.query.get("model", "gpt-realtime")
+        )
+        if not is_realtime_model(model):
             raise web.HTTPBadRequest(text="A GPT-Realtime model is required")
         echo = web.WebSocketResponse(
             timeout=_CLOSE_TIMEOUT,
@@ -101,32 +113,12 @@ class RealtimeRelayView(HomeAssistantView):
         if not echo.can_prepare(request).ok:
             raise web.HTTPBadRequest(text="A WebSocket upgrade is required")
 
-        options = subentry.data
-        device_id = options.get(CONF_DEVICE_ID)
-        general = options.get(CONF_PROMPT, "")
-        if general:
-            try:
-                general = template.Template(general, self.hass).async_render(
-                    {
-                        "ha_name": self.hass.config.location_name,
-                        "llm_context": SimpleNamespace(device_id=device_id),
-                    },
-                    parse_result=False,
-                )
-            except TemplateError:
-                LOGGER.warning(
-                    "Could not render Realtime instructions for relay %s", subentry_id
-                )
-                general = ""
-        instructions = "\n\n".join(
-            filter(
-                None,
-                (
-                    general.strip(),
-                    async_origin_instructions(self.hass, options, device_id),
-                ),
-            )
-        )
+        context = async_relay_context(self.hass, options, relay_id=subentry_id)
+
+        echo_estimates = self.hass.data.setdefault(DATA_ECHO_CONTEXT_ESTIMATES, {})
+
+        def remember_echo_context(estimate: EchoContextEstimate) -> None:
+            echo_estimates[subentry_id] = estimate
 
         upstream_url = f"{_OPENAI_REALTIME_URL}?{urlencode({'model': model})}"
         upgraded = False
@@ -145,7 +137,14 @@ class RealtimeRelayView(HomeAssistantView):
             ) as upstream:
                 await echo.prepare(request)
                 upgraded = True
-                await _async_bridge(echo, upstream, instructions)
+                await _async_bridge(
+                    echo,
+                    upstream,
+                    context.text,
+                    session_options,
+                    model,
+                    remember_echo_context,
+                )
         except (OSError, TimeoutError, WebSocketException) as err:
             LOGGER.warning("Realtime relay connection ended (%s)", type(err).__name__)
             if not upgraded:
@@ -160,32 +159,53 @@ class RealtimeRelayView(HomeAssistantView):
 
 
 async def _async_forward_to_openai(
-    echo: web.WebSocketResponse, upstream: ClientConnection, instructions: str
+    echo: web.WebSocketResponse,
+    upstream: ClientConnection,
+    instructions: str,
+    session_options: Mapping[str, Any],
+    model: str,
+    remember_echo_context: Callable[[EchoContextEstimate], None],
 ) -> None:
-    """Relay Echo messages in order, adding instructions to session updates."""
+    """Relay Echo messages in order and apply the configured session settings."""
     prompt_applied = False
+    options_applied = False
+    startup_observed = False
     async for message in echo:
         if message.type is WSMsgType.BINARY:
             await upstream.send(message.data)
         elif message.type is WSMsgType.TEXT:
             payload = message.data
-            if instructions and '"session.update"' in payload:
+            if '"session.update"' in payload and (
+                not startup_observed or instructions or session_options
+            ):
                 try:
                     event = json.loads(payload)
                 except ValueError:
                     event = None
                 if isinstance(event, dict) and event.get("type") == "session.update":
                     session = event.get("session")
-                    if isinstance(session, dict) and (
-                        not prompt_applied or "instructions" in session
-                    ):
-                        existing = session.get("instructions")
-                        if existing is None or isinstance(existing, str):
-                            session["instructions"] = "\n\n".join(
-                                filter(None, (existing, instructions))
+                    if isinstance(session, dict):
+                        changed = False
+                        if not startup_observed:
+                            remember_echo_context(EchoContextEstimate.from_session(session))
+                            startup_observed = True
+                        if session_options and not options_applied:
+                            changed = apply_realtime_session_options(
+                                session, session_options, model
                             )
+                            options_applied = True
+                        if instructions and (
+                            not prompt_applied or "instructions" in session
+                        ):
+                            existing = session.get("instructions")
+                            if existing is None or isinstance(existing, str):
+                                session["instructions"] = "\n\n".join(
+                                    filter(None, (existing, instructions))
+                                )
+                                prompt_applied = True
+                                changed = True
+                        if changed:
                             payload = json.dumps(event, ensure_ascii=False)
-                            prompt_applied = True
             await upstream.send(payload)
 
 
@@ -201,11 +221,25 @@ async def _async_forward_to_echo(
 
 
 async def _async_bridge(
-    echo: web.WebSocketResponse, upstream: ClientConnection, instructions: str
+    echo: web.WebSocketResponse,
+    upstream: ClientConnection,
+    instructions: str,
+    session_options: Mapping[str, Any],
+    model: str,
+    remember_echo_context: Callable[[EchoContextEstimate], None],
 ) -> None:
     """Close both sides as soon as either side disconnects."""
     tasks = (
-        asyncio.create_task(_async_forward_to_openai(echo, upstream, instructions)),
+        asyncio.create_task(
+            _async_forward_to_openai(
+                echo,
+                upstream,
+                instructions,
+                session_options,
+                model,
+                remember_echo_context,
+            )
+        ),
         asyncio.create_task(_async_forward_to_echo(upstream, echo)),
     )
     try:

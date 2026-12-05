@@ -45,6 +45,7 @@ from homeassistant.helpers.selector import (
     LanguageSelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
+    NumberSelectorMode,
     ObjectSelector,
     Selector,
     SelectOptionDict,
@@ -78,8 +79,16 @@ from .const import (
     CONF_ORIGIN_TEXT,
     CONF_PRO_MODE,
     CONF_PROVIDER,
+    CONF_REALTIME_RELAY_PRELOAD_ASSIST_ENTITIES,
+    CONF_RELAY_NOISE_REDUCTION,
+    CONF_RELAY_SESSION_OPTIONS,
+    CONF_RELAY_SPEED,
     CONF_RELAY_TOKEN,
     CONF_RELAY_TOKEN_HASH,
+    CONF_RELAY_TRANSCRIPTION_KEYWORDS,
+    CONF_RELAY_TRANSCRIPTION_LANGUAGE,
+    CONF_RELAY_TRANSCRIPTION_MODEL,
+    CONF_RELAY_VOICE,
     CONF_REASONING_EFFORT,
     CONF_REASONING_SUMMARY,
     CONF_RECOMMENDED,
@@ -107,6 +116,7 @@ from .const import (
     DEFAULT_ELEVENLABS_TTS_MODEL,
     DEFAULT_ENTRY_TITLE,
     DEFAULT_EVALUATION_NAME,
+    DEFAULT_REALTIME_RELAY_VERBOSITY,
     DEFAULT_STT_MODEL,
     DEFAULT_STT_NAME,
     DEFAULT_STT_PROMPT,
@@ -116,8 +126,15 @@ from .const import (
     GPT_TRANSCRIBE_MODEL,
     PROVIDER_ELEVENLABS,
     PROVIDER_OPENAI,
+    REALTIME_RELAY_INHERIT,
+    REALTIME_RELAY_MODELS,
+    REALTIME_RELAY_NOISE_MODES,
     REALTIME_RELAY_PATH,
+    REALTIME_RELAY_REASONING_LEVELS,
     REALTIME_RELAY_SUBENTRY_TYPE,
+    REALTIME_RELAY_TRANSCRIPTION_MODELS,
+    REALTIME_RELAY_VERBOSITY_INSTRUCTIONS,
+    REALTIME_RELAY_VOICES,
     REALTIME_TTS_MAX_SPEED,
     REALTIME_TTS_MODELS,
     RECOMMENDED_AI_TASK_OPTIONS,
@@ -157,9 +174,16 @@ from .const import (
     UNSUPPORTED_WEB_SEARCH_MODELS,
 )
 from .decisions import conversation_questions
+from .realtime_settings import is_realtime_model, realtime_transcription_language
+from .relay_context import (
+    DATA_ECHO_CONTEXT_ESTIMATES,
+    async_relay_context,
+    estimate_text_tokens,
+)
 
 _LOGGER = logging.getLogger(__name__)
 CONF_REMOVE_ELEVENLABS_KEY = "remove_elevenlabs_key"
+CONF_RECALCULATE_TOKEN_ESTIMATE = "recalculate_token_estimate"
 CONF_CUSTOM_AUDIO_MODEL = "custom_audio_model"
 OTHER_AUDIO_MODEL = "__other__"
 
@@ -488,6 +512,60 @@ class OpenAIConfigFlow(ConfigFlow, domain=DOMAIN):
 class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
     """Configure an OpenAI Realtime relay for a paired device."""
 
+    _pending_token_hash: str | None = None
+
+    @staticmethod
+    def _session_options_section() -> data_entry_flow.section:
+        """Build the optional, per-relay session settings."""
+        schema: VolDictType = {
+            probatio.Optional(key, default=REALTIME_RELAY_INHERIT): SelectSelector(
+                SelectSelectorConfig(
+                    options=[REALTIME_RELAY_INHERIT, *choices],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    translation_key=translation_key,
+                    custom_value=key == CONF_CHAT_MODEL,
+                )
+            )
+            for key, choices, translation_key in (
+                (CONF_CHAT_MODEL, REALTIME_RELAY_MODELS, "realtime_relay_model"),
+                (CONF_RELAY_VOICE, REALTIME_RELAY_VOICES, "realtime_relay_voice"),
+                (
+                    CONF_REASONING_EFFORT,
+                    REALTIME_RELAY_REASONING_LEVELS,
+                    "realtime_relay_reasoning",
+                ),
+                (
+                    CONF_RELAY_NOISE_REDUCTION,
+                    REALTIME_RELAY_NOISE_MODES,
+                    "realtime_relay_noise_reduction",
+                ),
+                (
+                    CONF_RELAY_TRANSCRIPTION_MODEL,
+                    REALTIME_RELAY_TRANSCRIPTION_MODELS,
+                    "realtime_relay_transcription_model",
+                ),
+            )
+        }
+        schema.update(
+            {
+                probatio.Optional(CONF_RELAY_SPEED): NumberSelector(
+                    NumberSelectorConfig(
+                        min=0.25,
+                        max=REALTIME_TTS_MAX_SPEED,
+                        step=0.01,
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                probatio.Optional(CONF_RELAY_TRANSCRIPTION_LANGUAGE): LanguageSelector(
+                    LanguageSelectorConfig(native_name=True)
+                ),
+                probatio.Optional(CONF_RELAY_TRANSCRIPTION_KEYWORDS): TextSelector(
+                    TextSelectorConfig(multiline=True)
+                ),
+            }
+        )
+        return data_entry_flow.section(probatio.Schema(schema), {"collapsed": True})
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
@@ -528,13 +606,29 @@ class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
                     TextSelectorConfig(type=TextSelectorType.PASSWORD)
                 ),
                 probatio.Optional(CONF_DEVICE_ID): DeviceSelector(),
+                probatio.Optional(
+                    CONF_VERBOSITY, default=DEFAULT_REALTIME_RELAY_VERBOSITY
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=list(REALTIME_RELAY_VERBOSITY_INSTRUCTIONS),
+                        mode=SelectSelectorMode.DROPDOWN,
+                        translation_key="realtime_relay_verbosity",
+                    )
+                ),
                 probatio.Optional(CONF_PROMPT): TemplateSelector(),
+                probatio.Optional(
+                    CONF_REALTIME_RELAY_PRELOAD_ASSIST_ENTITIES, default=False
+                ): bool,
                 probatio.Optional(CONF_AREA_INSTRUCTIONS): _origin_instructions_section(
                     AreaSelector(), "area_instruction_rule"
                 ),
                 probatio.Optional(CONF_DEVICE_INSTRUCTIONS): _origin_instructions_section(
                     DeviceSelector(), "device_instruction_rule"
                 ),
+                probatio.Optional(CONF_RELAY_SESSION_OPTIONS): (
+                    self._session_options_section()
+                ),
+                probatio.Optional(CONF_RECALCULATE_TOKEN_ESTIMATE, default=False): bool,
             }
         )
 
@@ -542,18 +636,21 @@ class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
         options = dict(saved if user_input is None else user_input)
         token = options.pop(CONF_RELAY_TOKEN, "")
         options.pop(CONF_RELAY_TOKEN_HASH, None)
+        recalculate = options.pop(CONF_RECALCULATE_TOKEN_ESTIMATE, False)
         errors: dict[str, str] = {}
         if user_input is not None:
-            token_hash = saved.get(CONF_RELAY_TOKEN_HASH)
-            if not token and not token_hash:
+            token_hash = self._pending_token_hash or saved.get(CONF_RELAY_TOKEN_HASH)
+            if not token and not token_hash and not recalculate:
                 errors[CONF_RELAY_TOKEN] = "relay_token_required"
             elif token and (
                 not 32 <= len(token) <= 256
                 or any(not "!" <= char <= "~" for char in token)
             ):
                 errors[CONF_RELAY_TOKEN] = "relay_token_invalid"
+                self._pending_token_hash = None
             elif token:
                 token_hash = sha256(token.encode("ascii")).hexdigest()
+                self._pending_token_hash = token_hash
 
             if prompt := options.get(CONF_PROMPT):
                 try:
@@ -561,12 +658,48 @@ class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
                 except TemplateError:
                     errors[CONF_PROMPT] = "invalid_template"
 
-            if not errors:
+            if CONF_RELAY_SESSION_OPTIONS in options:
+                session_options = dict(options[CONF_RELAY_SESSION_OPTIONS])
+                options[CONF_RELAY_SESSION_OPTIONS] = session_options
+                model = session_options.get(
+                    CONF_CHAT_MODEL, REALTIME_RELAY_INHERIT
+                ).strip()
+                session_options[CONF_CHAT_MODEL] = model
+                if model != REALTIME_RELAY_INHERIT and not is_realtime_model(model):
+                    errors["base"] = "relay_model_invalid"
+                elif (
+                    locale := session_options.get(CONF_RELAY_TRANSCRIPTION_LANGUAGE)
+                ) and not realtime_transcription_language(locale):
+                    errors["base"] = "relay_transcription_language_invalid"
+            elif CONF_RELAY_SESSION_OPTIONS in saved:
+                options[CONF_RELAY_SESSION_OPTIONS] = saved[CONF_RELAY_SESSION_OPTIONS]
+
+            if not errors and not recalculate:
                 options[CONF_RELAY_TOKEN_HASH] = token_hash
                 if subentry is None:
                     name = options.pop(CONF_NAME).strip() or "Relay Realtime"
                     return self.async_create_entry(title=name, data=options)
                 return self.async_update_and_abort(entry, subentry, data=options)
+
+        context = async_relay_context(self.hass, options)
+        instruction_tokens = estimate_text_tokens(context.instructions)
+        assist_tokens = estimate_text_tokens(context.assist_inventory)
+        startup_tokens = instruction_tokens + assist_tokens
+        placeholders = {
+            "instruction_tokens": str(instruction_tokens),
+            "assist_tokens": str(assist_tokens),
+            "echo_prompt_tokens": "—",
+            "echo_tool_tokens": "—",
+        }
+        if subentry is not None:
+            relay_path = f"{REALTIME_RELAY_PATH}/{entry.entry_id}/{subentry.subentry_id}"
+            placeholders["relay_path"] = relay_path
+            estimates = self.hass.data.get(DATA_ECHO_CONTEXT_ESTIMATES, {})
+            if (echo := estimates.get(subentry.subentry_id)) is not None:
+                startup_tokens += echo.instructions + echo.tools
+                placeholders["echo_prompt_tokens"] = str(echo.instructions)
+                placeholders["echo_tool_tokens"] = str(echo.tools)
+        placeholders["startup_tokens"] = str(startup_tokens)
 
         return self.async_show_form(
             step_id=step_id,
@@ -574,11 +707,7 @@ class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
                 probatio.Schema(schema), options
             ),
             errors=errors,
-            description_placeholders={
-                "relay_path": f"{REALTIME_RELAY_PATH}/{entry.entry_id}/{subentry.subentry_id}"
-            }
-            if subentry is not None
-            else None,
+            description_placeholders=placeholders,
         )
 
 

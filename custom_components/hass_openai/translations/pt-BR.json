@@ -182,6 +182,8 @@
             "entry_type": "Relay Realtime",
             "error": {
                 "invalid_template": "Confira a sintaxe Jinja nas instruções.",
+                "relay_model_invalid": "Selecione um modelo Realtime compatível.",
+                "relay_transcription_language_invalid": "Escolha um idioma com código de duas letras, como português ou inglês.",
                 "relay_token_required": "Informe uma chave do relay para conectar o Echo.",
                 "relay_token_invalid": "Use de 32 a 256 caracteres ASCII imprimíveis, sem espaços."
             },
@@ -192,19 +194,49 @@
             "step": {
                 "init": {
                     "title": "Relay Realtime",
-                    "description": "Salve o relay e abra **Reconfigurar** para ver o caminho que você vai usar no Echo.",
+                    "description": "Salve o relay e abra **Reconfigurar** para ver o caminho que você vai usar no Echo.\n\n**Estimativa de tokens iniciais · {startup_tokens}**\n\n- Instruções do relay, incluindo cômodo, dispositivo e verbosidade · {instruction_tokens}\n- Inventário do Assist · {assist_tokens}\n- Prompt enviado pelo Echo na última sessão · {echo_prompt_tokens}\n- Esquemas das ferramentas do Echo na última sessão · {echo_tool_tokens}\n\nO relay estima um token a cada quatro caracteres de texto, antes do áudio. O total soma os valores disponíveis. Um traço indica um valor ainda não observado.",
                     "data": {
                         "name": "Nome",
                         "relay_token": "Chave do relay",
                         "device_id": "Dispositivo de origem",
-                        "prompt": "Instruções gerais"
+                        "verbosity": "Verbosidade da resposta",
+                        "prompt": "Instruções gerais",
+                        "preload_assist_entities": "Carregar entidades do Assist no início da sessão",
+                        "recalculate_token_estimate": "Atualizar estimativa de tokens"
                     },
                     "data_description": {
                         "relay_token": "Crie uma chave exclusiva de 32 a 256 caracteres ASCII imprimíveis, sem espaços. Guarde-a para usar no campo **Key** do Echo.",
                         "device_id": "Selecione o Echo no Home Assistant para aplicar as instruções do aparelho e do cômodo onde ele está.",
-                        "prompt": "Acrescenta instruções quando o Echo inicia uma nova sessão Realtime. Aceita templates Jinja do Home Assistant, incluindo `states()` e `llm_context.device_id`."
+                        "verbosity": "Define o tamanho padrão das respostas faladas. As instruções por cômodo e dispositivo podem pedir outro nível de detalhe.",
+                        "prompt": "Acrescenta instruções quando o Echo inicia uma nova sessão Realtime. Aceita templates Jinja do Home Assistant, incluindo `states()` e `llm_context.device_id`.",
+                        "preload_assist_entities": "Envia à OpenAI os IDs, nomes, apelidos e estados iniciais das entidades expostas ao Assist, agrupadas por cômodo. Estados com texto livre ficam disponíveis para consulta pelo MCP.",
+                        "recalculate_token_estimate": "Marque e envie o formulário para recalcular com os valores preenchidos, sem salvar."
                     },
                     "sections": {
+                        "session_options": {
+                            "name": "Configurações da sessão",
+                            "description": "Aplicadas quando o Echo abre uma nova sessão Realtime.",
+                            "data": {
+                                "chat_model": "Modelo Realtime",
+                                "voice": "Voz",
+                                "speed": "Velocidade da fala",
+                                "reasoning_effort": "Esforço de raciocínio",
+                                "noise_reduction": "Redução de ruído do microfone",
+                                "transcription_model": "Modelo de transcrição",
+                                "transcription_language": "Idioma da transcrição",
+                                "transcription_keywords": "Palavras-chave da transcrição"
+                            },
+                            "data_description": {
+                            "chat_model": "Selecione o modelo Realtime ou informe o ID do modelo que escuta e responde por voz.",
+                                "voice": "Escolha a voz das respostas.",
+                                "speed": "Ajuste a velocidade de reprodução de 0,25× a 1,5×. Deixe em branco para usar o padrão.",
+                                "reasoning_effort": "Níveis mais altos podem ajudar em pedidos complexos e levar mais tempo.",
+                                "noise_reduction": "Escolha campo distante para um microfone do outro lado do cômodo ou campo próximo para um microfone perto de você.",
+                                "transcription_model": "Escolha o modelo que transcreve o que você diz.",
+                                "transcription_language": "Escolha o idioma esperado da fala para orientar a transcrição.",
+                                "transcription_keywords": "Informe uma palavra ou expressão por linha. Vale para GPT-Transcribe e GPT-Live-Transcribe."
+                            }
+                        },
                         "area_instructions": {
                             "name": "Instruções por cômodo",
                             "description": "Acrescenta as regras em texto simples do cômodo do dispositivo de origem.",
@@ -223,18 +255,48 @@
                 },
                 "reconfigure": {
                     "title": "Reconfigurar relay Realtime",
-                    "description": "No Echo, abra **Voice → Realtime voice** e selecione **OpenAI**. Em **Relay**, informe o endereço `wss://` do Home Assistant seguido de `{relay_path}`. Use um endereço que o Echo consiga acessar com um certificado aceito pelo aparelho. Cole a chave do relay em **Key** no Echo.",
+                    "description": "No Echo, abra **Voice → Realtime voice** e selecione **OpenAI**. Em **Relay**, informe o endereço `wss://` do Home Assistant seguido de `{relay_path}`. Use um endereço que o Echo consiga acessar com um certificado aceito pelo aparelho. Cole a chave do relay em **Key** no Echo.\n\n**Estimativa de tokens iniciais · {startup_tokens}**\n\n- Instruções do relay, incluindo cômodo, dispositivo e verbosidade · {instruction_tokens}\n- Inventário do Assist · {assist_tokens}\n- Prompt enviado pelo Echo na última sessão · {echo_prompt_tokens}\n- Esquemas das ferramentas do Echo na última sessão · {echo_tool_tokens}\n\nO relay estima um token a cada quatro caracteres de texto, antes do áudio. O total soma os valores disponíveis. Um traço indica um valor ainda não observado.",
                     "data": {
                         "relay_token": "Chave do relay",
                         "device_id": "Dispositivo de origem",
-                        "prompt": "Instruções gerais"
+                        "verbosity": "Verbosidade da resposta",
+                        "prompt": "Instruções gerais",
+                        "preload_assist_entities": "Carregar entidades do Assist no início da sessão",
+                        "recalculate_token_estimate": "Atualizar estimativa de tokens"
                     },
                     "data_description": {
                         "relay_token": "Deixe em branco para manter a chave atual. Se informar uma nova chave, atualize-a também no Echo.",
                         "device_id": "Selecione o Echo no Home Assistant para aplicar as instruções do aparelho e do cômodo onde ele está.",
-                        "prompt": "Acrescenta instruções quando o Echo inicia uma nova sessão Realtime. Aceita templates Jinja do Home Assistant, incluindo `states()` e `llm_context.device_id`."
+                        "verbosity": "Define o tamanho padrão das respostas faladas. As instruções por cômodo e dispositivo podem pedir outro nível de detalhe.",
+                        "prompt": "Acrescenta instruções quando o Echo inicia uma nova sessão Realtime. Aceita templates Jinja do Home Assistant, incluindo `states()` e `llm_context.device_id`.",
+                        "preload_assist_entities": "Envia à OpenAI os IDs, nomes, apelidos e estados iniciais das entidades expostas ao Assist, agrupadas por cômodo. Estados com texto livre ficam disponíveis para consulta pelo MCP.",
+                        "recalculate_token_estimate": "Marque e envie o formulário para recalcular com os valores preenchidos, sem salvar."
                     },
                     "sections": {
+                        "session_options": {
+                            "name": "Configurações da sessão",
+                            "description": "Aplicadas quando o Echo abre uma nova sessão Realtime.",
+                            "data": {
+                                "chat_model": "Modelo Realtime",
+                                "voice": "Voz",
+                                "speed": "Velocidade da fala",
+                                "reasoning_effort": "Esforço de raciocínio",
+                                "noise_reduction": "Redução de ruído do microfone",
+                                "transcription_model": "Modelo de transcrição",
+                                "transcription_language": "Idioma da transcrição",
+                                "transcription_keywords": "Palavras-chave da transcrição"
+                            },
+                            "data_description": {
+                            "chat_model": "Selecione o modelo Realtime ou informe o ID do modelo que escuta e responde por voz.",
+                                "voice": "Escolha a voz das respostas.",
+                                "speed": "Ajuste a velocidade de reprodução de 0,25× a 1,5×. Deixe em branco para usar o padrão.",
+                                "reasoning_effort": "Níveis mais altos podem ajudar em pedidos complexos e levar mais tempo.",
+                                "noise_reduction": "Escolha campo distante para um microfone do outro lado do cômodo ou campo próximo para um microfone perto de você.",
+                                "transcription_model": "Escolha o modelo que transcreve o que você diz.",
+                                "transcription_language": "Escolha o idioma esperado da fala para orientar a transcrição.",
+                                "transcription_keywords": "Informe uma palavra ou expressão por linha. Vale para GPT-Transcribe e GPT-Live-Transcribe."
+                            }
+                        },
                         "area_instructions": {
                             "name": "Instruções por cômodo",
                             "description": "Acrescenta as regras em texto simples do cômodo do dispositivo de origem.",
@@ -453,6 +515,66 @@
             "options": {
                 "auto": "Auto",
                 "ultrafast": "Ultrafast"
+            }
+        },
+        "realtime_relay_model": {
+            "options": {
+                "inherit": "Usar configuração do Echo",
+                "gpt-realtime-2.1-mini": "GPT-Realtime 2.1 Mini",
+                "gpt-realtime-2.1": "GPT-Realtime 2.1",
+                "gpt-realtime-2": "GPT-Realtime 2",
+                "gpt-realtime-1.5": "GPT-Realtime 1.5"
+            }
+        },
+        "realtime_relay_voice": {
+            "options": {
+                "inherit": "Usar configuração do Echo",
+                "alloy": "Alloy",
+                "ash": "Ash",
+                "ballad": "Ballad",
+                "coral": "Coral",
+                "echo": "Echo",
+                "sage": "Sage",
+                "shimmer": "Shimmer",
+                "verse": "Verse",
+                "marin": "Marin",
+                "cedar": "Cedar"
+            }
+        },
+        "realtime_relay_reasoning": {
+            "options": {
+                "inherit": "Padrão do provedor",
+                "minimal": "Mínimo",
+                "low": "Baixo",
+                "medium": "Médio",
+                "high": "Alto",
+                "xhigh": "Muito alto"
+            }
+        },
+        "realtime_relay_noise_reduction": {
+            "options": {
+                "inherit": "Usar configuração do Echo",
+                "off": "Desligada",
+                "near_field": "Campo próximo",
+                "far_field": "Campo distante"
+            }
+        },
+        "realtime_relay_transcription_model": {
+            "options": {
+                "inherit": "Usar configuração do Echo",
+                "gpt-transcribe": "GPT-Transcribe",
+                "gpt-realtime-whisper": "GPT-Realtime Whisper",
+                "gpt-live-transcribe": "GPT-Live-Transcribe",
+                "gpt-4o-transcribe": "GPT-4o Transcribe",
+                "gpt-4o-mini-transcribe": "GPT-4o mini Transcribe"
+            }
+        },
+        "realtime_relay_verbosity": {
+            "options": {
+                "instructions": "Seguir as instruções",
+                "low": "Curta",
+                "medium": "Equilibrada",
+                "high": "Detalhada"
             }
         },
         "verbosity": {

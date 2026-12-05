@@ -115,6 +115,16 @@ O **Relay Realtime** permite editar no Home Assistant as instruções de uma ses
 
 Ao abrir uma nova sessão, o relay acrescenta as instruções gerais e as do cômodo e do dispositivo às instruções que o Echo envia. Se você já copiou seu prompt para o Echo, pode mover esse texto para o relay. O campo geral aceita Jinja, incluindo `states('input_text.prompt_extra_chatgpt')` e `llm_context.device_id`. Para atualizar o prompt, edite o relay no Home Assistant e inicie uma nova sessão de voz. [Configuração Realtime do TECHO5](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#realtime-voice)
 
+Em **Verbosidade da resposta**, escolha **Curta**, **Equilibrada** ou **Detalhada** para definir o tamanho padrão da fala. **Seguir as instruções** usa o tamanho indicado no prompt. As regras por cômodo e dispositivo podem pedir outro nível de detalhe.
+
+Ative **Carregar entidades do Assist no início da sessão** para enviar à OpenAI os IDs, nomes, apelidos e estados das entidades expostas ao Assist, agrupadas por cômodo. Estados comuns, valores numéricos e datas refletem o início da sessão. O MCP continua disponível para consultar textos livres e estados atualizados. Se o inventário exceder 32 KiB, a sessão abre com a consulta sob demanda.
+
+O formulário do relay mostra a **Estimativa de tokens iniciais**, antes do áudio. Ela separa as instruções do relay, o inventário do Assist e, depois que o Echo abrir uma sessão pelo relay, o prompt e os esquemas das ferramentas enviados pelo aparelho. A estimativa usa um token para cada quatro caracteres de texto e soma os valores disponíveis. Para recalcular com os campos preenchidos sem salvar, marque **Atualizar estimativa de tokens** e envie o formulário.
+
+Em **Configurações da sessão**, você pode escolher o modelo e a voz de cada Echo, informar a velocidade de fala de 0,25× a 1,5×, ajustar o esforço em modelos com raciocínio e usar redução de ruído para microfone próximo ou distante. Os campos com **Usar configuração do Echo** seguem a escolha do aparelho. **Padrão do provedor** usa o esforço padrão do modelo.
+
+Na mesma seção, escolha o modelo e o idioma da transcrição para melhorar o texto que o Echo registra em **Last heard**. Com **GPT-Transcribe** ou **GPT-Live-Transcribe**, escreva um nome ou termo por linha para orientar a transcrição. Os ajustes entram na próxima sessão Realtime. [Parâmetros da sessão](https://developers.openai.com/api/reference/resources/realtime/client-events/)
+
 ## Código de origem
 
 Esta versão deriva da [integração oficial OpenAI no Home Assistant Core 2026.11.3](https://github.com/home-assistant/core/tree/92da9f154079459b9e547126f9bd9fce726de16a/homeassistant/components/openai_conversation). A pasta `translations` inclui textos em inglês e português do Brasil.
