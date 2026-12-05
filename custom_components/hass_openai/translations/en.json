@@ -139,7 +139,7 @@
       },
       "entry_type": "Conversation agent",
       "error": {
-        "invalid_conversation_shortcuts": "Check the shortcut names, descriptions, targets, and selector options. Each exact phrase must identify one shortcut.",
+        "invalid_conversation_shortcuts": "Check shortcut names, descriptions, targets, selector options, and origin filters. An exact phrase must identify only one shortcut for the same origin.",
         "invalid_decision_questions": "Add 1 to 400 questions. Use unique variable names with lowercase letters, digits and underscores, starting with a letter. Enter at least two distinct choices as name: description, or leave choices blank for a yes probability.",
         "model_required": "Select a model or enter its ID.",
         "code_interpreter_minimal_reasoning": "Code interpreter is not supported with minimal reasoning effort",
@@ -178,7 +178,7 @@
           "sections": {
             "conversation_shortcuts": {
               "name": "Conversation shortcuts",
-              "description": "Set up direct replies and actions for simple requests. An exact phrase can run locally. Other phrasings may be classified with OpenAI Decisions. If no shortcut applies, the conversation agent responds as usual.",
+              "description": "Set up direct replies and actions for simple requests. An exact phrase can run locally. Other phrasings may be classified with OpenAI Decisions. If no shortcut applies, the conversation agent responds as usual.\n\nFor temperature and scene shortcuts, choose source areas or devices to limit where requests can come from. Either match is enough. Leave both fields empty to accept any origin, including requests without a known device. You can reuse an exact phrase when the origins do not overlap.",
               "data": {
                 "enabled": "Enable shortcuts",
                 "local_time": "Answer requests for the local time",
@@ -506,7 +506,9 @@
         "name": { "name": "Shortcut name" },
         "entity_id": { "name": "Temperature sensor" },
         "instructions": { "name": "When to use this shortcut" },
-        "sentences": { "name": "Exact phrases (one per line)" }
+        "sentences": { "name": "Exact phrases (one per line)" },
+        "source_areas": { "name": "Source areas (optional)" },
+        "source_devices": { "name": "Source devices (optional)" }
       }
     },
     "conversation_scene_shortcut": {
@@ -515,7 +517,9 @@
         "entity_id": { "name": "Input select helper" },
         "option": { "name": "Option as shown in the helper" },
         "instructions": { "name": "When to use this shortcut" },
-        "sentences": { "name": "Exact phrases (one per line)" }
+        "sentences": { "name": "Exact phrases (one per line)" },
+        "source_areas": { "name": "Source areas (optional)" },
+        "source_devices": { "name": "Source devices (optional)" }
       }
     },
     "conversation_decision_question": {

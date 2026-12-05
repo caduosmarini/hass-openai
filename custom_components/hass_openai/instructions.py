@@ -47,6 +47,14 @@ def async_conversation_instructions(
 
 
 @callback
+def async_origin_area_id(hass: HomeAssistant, device_id: str | None) -> str | None:
+    """Look up the effective area of the device that sent the request."""
+    if device_id and (device := dr.async_get(hass).async_get(device_id)):
+        return dr.async_get_effective_area_id(hass, device)
+    return None
+
+
+@callback
 def async_origin_instructions(
     hass: HomeAssistant, options: Mapping[str, Any], device_id: str | None
 ) -> str:
@@ -58,9 +66,7 @@ def async_origin_instructions(
     device_rules = options.get(CONF_DEVICE_INSTRUCTIONS, {}).get(
         CONF_ORIGIN_RULES, []
     )
-    area_id = None
-    if area_rules and (device := dr.async_get(hass).async_get(device_id)):
-        area_id = dr.async_get_effective_area_id(hass, device)
+    area_id = async_origin_area_id(hass, device_id) if area_rules else None
 
     area_instructions = [
         rule[CONF_ORIGIN_TEXT].strip()

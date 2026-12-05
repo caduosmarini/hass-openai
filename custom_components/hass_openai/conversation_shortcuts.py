@@ -27,7 +27,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
     UnitOfTemperature,
 )
-from homeassistant.core import HomeAssistant, State, valid_entity_id
+from homeassistant.core import HomeAssistant, State, callback, valid_entity_id
 from homeassistant.helpers import intent
 from homeassistant.util import dt as dt_util
 
@@ -37,10 +37,13 @@ from .const import (
     CONF_SHORTCUT_LOCAL_TIME,
     CONF_SHORTCUT_OPTION,
     CONF_SHORTCUT_SENTENCES,
+    CONF_SHORTCUT_SOURCE_AREAS,
+    CONF_SHORTCUT_SOURCE_DEVICES,
     CONF_SHORTCUTS_ENABLED,
     CONF_TEMPERATURE_SHORTCUTS,
     LOGGER,
 )
+from .instructions import async_origin_area_id
 
 _MAX_ROUTES = 254  # Reserve one classifier choice for the normal conversation.
 _WORDS = re.compile(r"[^\W_]+")
@@ -99,6 +102,13 @@ class ConversationShortcut:
     entity_id: str
     option: str | None = None
     sentences: tuple[str, ...] = ()
+    source_areas: frozenset[str] = frozenset()
+    source_devices: frozenset[str] = frozenset()
+
+    @property
+    def has_origin_filter(self) -> bool:
+        """Return whether the shortcut is restricted to specific origins."""
+        return bool(self.source_areas or self.source_devices)
 
 
 def _normalize_sentence(text: str) -> str:
@@ -116,12 +126,35 @@ def _required_text(row: Mapping[str, object], key: str) -> str:
     return value
 
 
+def _source_ids(row: Mapping[str, object], key: str) -> frozenset[str]:
+    """Read area or device IDs from a multiple selector."""
+    values = row.get(key, ())
+    if not isinstance(values, (list, tuple)) or any(
+        not isinstance(value, str) or not value.strip() for value in values
+    ):
+        raise ValueError(f"Invalid shortcut origins: {key}")
+    return frozenset(value.strip() for value in values)
+
+
+def _origins_overlap(left: ConversationShortcut, right: ConversationShortcut) -> bool:
+    """Detect a shared explicit origin without assuming a device stays in an area."""
+    return (
+        not left.has_origin_filter
+        or not right.has_origin_filter
+        or bool(left.source_areas & right.source_areas)
+        or bool(left.source_devices & right.source_devices)
+    )
+
+
 def conversation_shortcuts(
     settings: Mapping[str, object],
 ) -> tuple[ConversationShortcut, ...]:
     """Validate configured routes and their exact sentences."""
     routes: list[ConversationShortcut] = []
-    seen = set(_TIME_SENTENCES if settings.get(CONF_SHORTCUT_LOCAL_TIME, True) else ())
+    time_sentences = (
+        _TIME_SENTENCES if settings.get(CONF_SHORTCUT_LOCAL_TIME, True) else ()
+    )
+    seen: dict[str, list[ConversationShortcut]] = {}
     route_types: tuple[tuple[ShortcutKind, str, str], ...] = (
         ("temperature", CONF_TEMPERATURE_SHORTCUTS, SENSOR),
         ("scene", CONF_SCENE_SHORTCUTS, INPUT_SELECT),
@@ -149,19 +182,51 @@ def conversation_shortcuts(
             sentences = tuple(
                 line.strip() for line in text.splitlines() if line.strip()
             )
+            route = ConversationShortcut(
+                kind,
+                name,
+                instructions,
+                entity_id,
+                option,
+                sentences,
+                source_areas=_source_ids(row, CONF_SHORTCUT_SOURCE_AREAS),
+                source_devices=_source_ids(row, CONF_SHORTCUT_SOURCE_DEVICES),
+            )
             for sentence in sentences:
                 normalized = _normalize_sentence(sentence)
-                if not normalized or normalized in seen:
-                    raise ValueError(
-                        "Shortcut sentences must be distinct and contain words"
+                if (
+                    not normalized
+                    or normalized in time_sentences
+                    or any(
+                        _origins_overlap(route, previous)
+                        for previous in seen.get(normalized, ())
                     )
-                seen.add(normalized)
-            routes.append(
-                ConversationShortcut(
-                    kind, name, instructions, entity_id, option, sentences
-                )
-            )
+                ):
+                    raise ValueError(
+                        "Shortcut sentences must contain words and be distinct at each origin"
+                    )
+                seen.setdefault(normalized, []).append(route)
+            routes.append(route)
     return tuple(routes)
+
+
+@callback
+def async_shortcuts_for_origin(
+    hass: HomeAssistant, routes: Sequence[ConversationShortcut], device_id: str | None
+) -> tuple[ConversationShortcut, ...]:
+    """Keep eligible routes before exact matching or sending choices to Decisions."""
+    area_id = (
+        async_origin_area_id(hass, device_id)
+        if device_id and any(route.source_areas for route in routes)
+        else None
+    )
+    return tuple(
+        route
+        for route in routes
+        if not route.has_origin_filter
+        or device_id in route.source_devices
+        or area_id in route.source_areas
+    )
 
 
 def _response_language(hass: HomeAssistant, user_input: ConversationInput) -> str:

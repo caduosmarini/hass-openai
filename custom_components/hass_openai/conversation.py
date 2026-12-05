@@ -32,6 +32,7 @@ from .const import (
 from .conversation_shortcuts import (
     async_execute_shortcut,
     async_local_shortcut,
+    async_shortcuts_for_origin,
     conversation_shortcuts,
 )
 from .decisions import (
@@ -304,6 +305,7 @@ class OpenAIConversationEntity(
             _LOGGER.warning("Invalid conversation shortcuts for %s", self.entity_id)
             return None, None
 
+        routes = async_shortcuts_for_origin(self.hass, routes, user_input.device_id)
         selected_apis = [llm_apis] if isinstance(llm_apis, str) else llm_apis or []
         if llm.LLM_API_ASSIST not in selected_apis:
             routes = tuple(route for route in routes if route.kind != "scene")

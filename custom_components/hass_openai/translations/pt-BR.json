@@ -113,7 +113,7 @@
                 "entry_not_loaded": "N\u00e3o \u00e9 poss\u00edvel adicionar itens enquanto a configura\u00e7\u00e3o estiver desabilitada."
             },
             "error": {
-                "invalid_conversation_shortcuts": "Confira os nomes, as descrições, os alvos e as opções dos seletores. Cada frase exata deve indicar um único atalho.",
+                "invalid_conversation_shortcuts": "Confira os nomes, as descrições, os alvos, as opções dos seletores e os filtros de origem. Uma frase exata deve indicar um único atalho para a mesma origem.",
                 "invalid_decision_questions": "Adicione de 1 a 400 perguntas. Use nomes de variável únicos com letras minúsculas, números e sublinhados, começando por uma letra. Informe pelo menos duas opções distintas no formato nome: descrição ou deixe as opções em branco para obter a probabilidade de sim.",
                 "model_not_supported": "Este modelo não é compatível. Selecione outro modelo.",
                 "model_required": "Selecione um modelo ou informe seu ID."
@@ -145,7 +145,7 @@
                     "sections": {
                         "conversation_shortcuts": {
                             "name": "Atalhos de conversa",
-                            "description": "Configure respostas diretas e ações para pedidos simples. Uma frase exata pode rodar localmente. Outras formas de pedir podem ser classificadas pelo OpenAI Decisions. Se nenhum atalho se aplicar, o agente de conversa responde normalmente.",
+                            "description": "Configure respostas diretas e ações para pedidos simples. Uma frase exata pode rodar localmente. Outras formas de pedir podem ser classificadas pelo OpenAI Decisions. Se nenhum atalho se aplicar, o agente de conversa responde normalmente.\n\nNos atalhos de temperatura e de cena, escolha cômodos ou dispositivos para limitar de onde o pedido pode vir. Basta o cômodo ou o dispositivo corresponder. Deixe os dois campos vazios para aceitar qualquer origem, inclusive pedidos sem dispositivo identificado. Você pode repetir uma frase exata quando as origens não se sobrepõem.",
                             "data": {
                                 "enabled": "Ativar atalhos",
                                 "local_time": "Responder perguntas sobre a hora local",
@@ -450,7 +450,9 @@
                 "name": { "name": "Nome do atalho" },
                 "entity_id": { "name": "Sensor de temperatura" },
                 "instructions": { "name": "Quando usar este atalho" },
-                "sentences": { "name": "Frases exatas (uma por linha)" }
+                "sentences": { "name": "Frases exatas (uma por linha)" },
+                "source_areas": { "name": "Cômodos de origem (opcional)" },
+                "source_devices": { "name": "Dispositivos de origem (opcional)" }
             }
         },
         "conversation_scene_shortcut": {
@@ -459,7 +461,9 @@
                 "entity_id": { "name": "Auxiliar de seleção" },
                 "option": { "name": "Opção conforme aparece no auxiliar" },
                 "instructions": { "name": "Quando usar este atalho" },
-                "sentences": { "name": "Frases exatas (uma por linha)" }
+                "sentences": { "name": "Frases exatas (uma por linha)" },
+                "source_areas": { "name": "Cômodos de origem (opcional)" },
+                "source_devices": { "name": "Dispositivos de origem (opcional)" }
             }
         },
         "conversation_decision_question": {

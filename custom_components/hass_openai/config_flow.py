@@ -41,7 +41,9 @@ from homeassistant.helpers import llm, template
 from homeassistant.helpers.field_visibility import FieldCondition
 from homeassistant.helpers.selector import (
     AreaSelector,
+    AreaSelectorConfig,
     DeviceSelector,
+    DeviceSelectorConfig,
     EntitySelector,
     EntitySelectorConfig,
     LanguageSelector,
@@ -103,6 +105,8 @@ from .const import (
     CONF_SHORTCUT_LOCAL_TIME,
     CONF_SHORTCUT_OPTION,
     CONF_SHORTCUT_SENTENCES,
+    CONF_SHORTCUT_SOURCE_AREAS,
+    CONF_SHORTCUT_SOURCE_DEVICES,
     CONF_SHORTCUTS_ENABLED,
     CONF_STT_LANGUAGE_MODE,
     CONF_STT_PREFERRED_LANGUAGE,
@@ -323,6 +327,12 @@ def _conversation_shortcut_selector(*, scene: bool) -> ObjectSelector:
             },
             CONF_SHORTCUT_SENTENCES: {
                 "selector": TextSelector(TextSelectorConfig(multiline=True)),
+            },
+            CONF_SHORTCUT_SOURCE_AREAS: {
+                "selector": AreaSelector(AreaSelectorConfig(multiple=True)),
+            },
+            CONF_SHORTCUT_SOURCE_DEVICES: {
+                "selector": DeviceSelector(DeviceSelectorConfig(multiple=True)),
             },
         }
     )
