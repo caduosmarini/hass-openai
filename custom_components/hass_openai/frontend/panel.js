@@ -225,12 +225,25 @@ const STYLE = `
   button:disabled, fieldset:disabled { opacity: .58; cursor: default; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   label.field, .field { display: grid; gap: 4px; min-width: 0; }
-  .field > span { font-weight: 600; }
+  .field > span, .field > label { font-weight: 600; }
   .toggle { display: flex; align-items: start; gap: 9px; width: fit-content; }
   .toggle input { width: 18px; height: 18px; margin: 2px 0; accent-color: var(--accent); flex: none; }
   .picker { display: grid; gap: 5px; }
   .picker button { min-height: 34px; padding: 3px 8px; font-weight: 400; overflow-wrap: anywhere; text-align: left; }
   .picker button:not(:disabled):hover { border-color: var(--error); }
+  .device-search { position: relative; min-width: 0; }
+  .device-search input { text-overflow: ellipsis; }
+  .device-options {
+    position: absolute; z-index: 3; inset: calc(100% + 4px) 0 auto;
+    max-height: min(20rem, 42vh); overflow: auto; overscroll-behavior: contain;
+    padding: 4px; border: 1px solid var(--field-line); border-radius: 8px;
+    background: var(--surface); box-shadow: 0 5px 16px #0003;
+  }
+  .device-search[data-above] .device-options { inset: auto 0 calc(100% + 4px); }
+  .device-option, .device-no-results { padding: 8px 9px; overflow-wrap: anywhere; }
+  .device-option { border-radius: 4px; cursor: pointer; }
+  .device-option[aria-selected="true"], .device-option:hover { background: var(--rule); }
+  .device-no-results { color: var(--muted); }
   fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
   .feedback { margin: 0 0 12px; min-height: 0; }
   .failure { color: var(--error); border: 1px solid currentColor; border-radius: 6px; padding: 9px 12px; }
@@ -436,7 +449,7 @@ function promptCaretRect(code, before) {
   return line.getBoundingClientRect();
 }
 
-const promptSearchText = (value) => value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+const searchText = (value) => value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
 
 function promptAutocomplete(input, code, body, getStates) {
   const list = el("div", {id: "prompt-suggestions", class: "prompt-suggestions",
@@ -494,8 +507,8 @@ function promptAutocomplete(input, code, body, getStates) {
     if (!completion) return close();
     suggestionCaret = input.selectionStart;
     const {kind, query} = completion;
-    const key = promptSearchText(query);
-    const matches = (value) => promptSearchText(value).includes(key);
+    const key = searchText(query);
+    const matches = (value) => searchText(value).includes(key);
     const candidates = kind === "entity"
       ? Object.entries(getStates()).map(([id, state]) => [id, state.attributes?.friendly_name ?? id])
       : kind === "filter" ? PROMPT_FILTERS : PROMPT_FUNCTIONS;
@@ -606,7 +619,129 @@ function pick(label, value, choices, change, placeholder = "Selecione") {
   return field(label, selectControl(value, choices, change, {placeholder}));
 }
 
-function pickMany(label, values, choices, change) {
+let deviceSearchId = 0;
+
+function deviceSearch(value, choices, change, {placeholder, clearLabel, allowEmpty = true}) {
+  const id = "device-options-" + ++deviceSearchId;
+  const input = el("input", {
+    id: id + "-input", type: "text", role: "combobox", placeholder, autocomplete: "off",
+    "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": id,
+  });
+  const list = el("div", {class: "device-options", hidden: true});
+  const options = el("div", {id, role: "listbox", "aria-label": "Dispositivos"});
+  const empty = el("div", {class: "device-no-results", role: "status", hidden: true},
+    "Nenhum dispositivo encontrado.");
+  list.append(options, empty);
+  const control = el("div", {class: "device-search"}, input, list);
+  const clearing = ["", clearLabel];
+  let selected = value ?? "";
+  let matches = [];
+  let active = -1;
+  let querying = false;
+  let indexed;
+  const reset = () => {
+    input.value = choices.find(([key]) => key === selected)?.[1] ?? selected;
+    input.title = input.value;
+  };
+  const close = () => {
+    querying = false;
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    reset();
+  };
+  const choose = (index) => {
+    selected = matches[index][0];
+    close();
+    change(selected);
+  };
+  const highlight = (index, scroll = false) => {
+    options.children[active]?.setAttribute("aria-selected", "false");
+    active = index;
+    const row = options.children[index];
+    if (!row) {
+      input.removeAttribute("aria-activedescendant");
+      return;
+    }
+    row.setAttribute("aria-selected", "true");
+    input.setAttribute("aria-activedescendant", row.id);
+    if (scroll) {
+      const top = row.offsetTop;
+      const bottom = top + row.offsetHeight;
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+    }
+  };
+  const open = (query = "") => {
+    indexed ??= choices.map((choice) => ({choice, searchable: searchText(choice.join(" "))}));
+    const terms = searchText(query).trim().split(/\s+/);
+    matches = indexed.filter(({searchable}) => terms.every((term) => searchable.includes(term)))
+      .map(({choice}) => choice);
+    if (!query && allowEmpty && selected) matches.unshift(clearing);
+    options.replaceChildren(...matches.map(([, label], index) =>
+      el("div", {id: id + "-" + index, class: "device-option", role: "option",
+        "aria-selected": "false", onpointerdown: (event) => event.preventDefault(),
+        onclick: () => choose(index)}, label)));
+    empty.hidden = Boolean(matches.length);
+    list.hidden = false;
+    list.scrollTop = 0;
+    input.setAttribute("aria-expanded", "true");
+    const bounds = control.getBoundingClientRect();
+    control.toggleAttribute("data-above", bounds.bottom + list.offsetHeight > window.innerHeight
+      && bounds.top > window.innerHeight - bounds.bottom);
+    active = -1;
+    highlight(query && matches.length ? 0 : matches.findIndex(([key]) => key === selected), !query);
+  };
+  reset();
+  input.addEventListener("focus", () => {
+    input.select();
+    open();
+  });
+  input.addEventListener("click", () => {
+    if (!querying) input.select();
+    if (list.hidden) {
+      open();
+    }
+  });
+  input.addEventListener("input", () => {
+    querying = true;
+    open(input.value);
+  });
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (list.hidden) {
+        input.select();
+        open();
+      }
+      if (!matches.length) return;
+      const next = event.key === "ArrowDown" ? active + 1 : active < 0 ? matches.length - 1 : active - 1;
+      highlight(Math.max(0, Math.min(next, matches.length - 1)), true);
+    } else if (!list.hidden && event.key === "Enter" && active >= 0) {
+      event.preventDefault();
+      choose(active);
+    } else if (!list.hidden && event.key === "Escape") {
+      event.preventDefault();
+      close();
+      input.select();
+    }
+  });
+  return control;
+}
+
+function deviceField(label, control) {
+  return el("div", {class: "field"},
+    el("label", {for: control.firstElementChild.id}, label), control);
+}
+
+function pickDevice(label, value, choices, change, clearLabel = "Limpar seleção") {
+  return deviceField(label, deviceSearch(value, choices, change,
+    {placeholder: "Pesquisar dispositivo…", clearLabel}));
+}
+
+function pickMany(label, values, choices, change, search = false) {
   const group = el("div", {class: "picker"});
   const render = (selected) => {
     const selectedSet = new Set(selected);
@@ -620,18 +755,19 @@ function pickMany(label, values, choices, change) {
           const next = selected.filter((value) => value !== id);
           change(next);
           render(next);
-          group.querySelector("select")?.focus();
+          group.querySelector("select, input")?.focus();
         },
       }, name + " ×"));
     });
-    const control = selectControl("", choices.filter(([id]) => !selectedSet.has(id)), (id) => {
+    const createControl = search ? deviceSearch : selectControl;
+    const control = createControl("", choices.filter(([id]) => !selectedSet.has(id)), (id) => {
       if (!id) return;
       const next = [...selected, id];
       change(next);
       render(next);
-      group.querySelector("select")?.focus();
-    }, {placeholder: "Adicionar"});
-    group.replaceChildren(field(label, control), deck);
+      group.querySelector("select, input")?.focus();
+    }, search ? {placeholder: "Pesquisar dispositivo…", allowEmpty: false} : {placeholder: "Adicionar"});
+    group.replaceChildren(search ? deviceField(label, control) : field(label, control), deck);
   };
   render(values ?? []);
   return group;
@@ -985,7 +1121,7 @@ class HassOpenAIPanel extends HTMLElement {
         multiline: true,
       }),
       pickMany("Cômodos de origem", row.source_areas, this._areaChoices, (value) => change("source_areas", value)),
-      pickMany("Dispositivos de origem", row.source_devices, this._deviceChoices, (value) => change("source_devices", value)));
+      pickMany("Dispositivos de origem", row.source_devices, this._deviceChoices, (value) => change("source_devices", value), true));
   }
 
   _shortcuts() {
@@ -1011,7 +1147,7 @@ class HassOpenAIPanel extends HTMLElement {
         "Vincule um player exposto ao Assist ao dispositivo que ouve o pedido. Com Controle de dispositivos ativo, diga “para”, “próxima música”, “música anterior”, “pausa” ou “retoma a música”.",
         this._rows(key, "music_stop_shortcuts", {title: "Player vinculado", fields: {}},
           (row, change) => el("div", {class: "grid"},
-            pick("Dispositivo de origem", row.device_id, this._deviceChoices,
+            pickDevice("Dispositivo de origem", row.device_id, this._deviceChoices,
               (value) => change("device_id", value)),
             pick("Player de música", row.entity_id,
               namedChoices(this._entities.filter((item) => item.domain === "media_player")),
@@ -1065,7 +1201,7 @@ class HassOpenAIPanel extends HTMLElement {
         {multiline: true, required: true}),
       actionFields,
       pickMany("Cômodos de origem", row.source_areas, this._areaChoices, (value) => change("source_areas", value)),
-      pickMany("Dispositivos de origem", row.source_devices, this._deviceChoices, (value) => change("source_devices", value)));
+      pickMany("Dispositivos de origem", row.source_devices, this._deviceChoices, (value) => change("source_devices", value), true));
   }
 
   _decisionRoutes() {
@@ -1088,7 +1224,7 @@ class HassOpenAIPanel extends HTMLElement {
     const relay = this._profile.type === "realtime_relay";
     const rules = (type, label, choices) => this._rows(type + "_instructions", "rules",
       {title: "Regra", fields: {}}, (row, change) => el("div", {class: "grid"},
-        pick(label, row.target, choices, (value) => change("target", value)),
+        (type === "device" ? pickDevice : pick)(label, row.target, choices, (value) => change("target", value)),
         editText("Instruções", row.instructions, (value) => change("instructions", value), {multiline: true})), "Adicionar regra");
     const panels = [
       region("Instruções gerais", relay
@@ -1120,7 +1256,7 @@ class HassOpenAIPanel extends HTMLElement {
 
   _inventory() {
     return [region("Inventário do Assist",
-      "Inclui no contexto do modelo os IDs, nomes, apelidos e estados das entidades expostas ao Assist, agrupados por cômodo.",
+      "Agrupa por cômodo as entidades expostas ao Assist, com IDs, nomes, apelidos, estados, opções de seletores e atributos úteis de cada tipo de dispositivo.",
       toggle("Incluir inventário", this._draft.fields.preload_assist_entities,
         (value) => this._update("preload_assist_entities", value))),
     this._previewSection(false)];
@@ -1225,7 +1361,7 @@ class HassOpenAIPanel extends HTMLElement {
       shortcuts ? "O teste verifica os atalhos locais e chama o Decisions se necessário. Usa o rascunho e a origem selecionada. Nenhuma ação é executada."
         : "A prévia usa o rascunho e estima um token a cada quatro caracteres. Ferramentas e mensagens da conversa podem aumentar o total.",
       el("div", {class: "grid"},
-        pick("Dispositivo de origem para a prévia", device, this._deviceChoices,
+        pickDevice("Dispositivo de origem para a prévia", device, this._deviceChoices,
           (value) => { this._previewDevice = value; this._invalidatePreview(); }, "Sem dispositivo"),
         shortcuts ? editText("Frase para teste", this._testText, (value) => {
           this._testText = value;
@@ -1337,7 +1473,7 @@ class HassOpenAIPanel extends HTMLElement {
       region("Conexão do Echo", "No Echo, use o endereço wss do Home Assistant seguido do caminho abaixo.",
         el("div", {class: "grid"},
           field("Caminho do relay", path),
-          pick("Dispositivo associado", fields.device_id, this._deviceChoices,
+          pickDevice("Dispositivo associado", fields.device_id, this._deviceChoices,
             (value) => this._update("device_id", value || null), "Sem dispositivo")),
         el("div", {class: "bar"}, copy),
         pick("Verbosidade", fields.verbosity ?? "instructions", [
