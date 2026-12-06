@@ -17,16 +17,18 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.json import json_dumps
 from homeassistant.util.json import json_loads
 
+from .chat_completions import supports_chat_attachments
 from .const import (
     CONF_CHAT_MODEL,
     CONF_IMAGE_MODEL,
+    DEEPSEEK_DEFAULT_MODEL,
     RECOMMENDED_CHAT_MODEL,
-    RECOMMENDED_DECISION_MODEL,
     RECOMMENDED_IMAGE_MODEL,
     UNSUPPORTED_IMAGE_MODELS,
 )
-from .decisions import async_evaluate_questions
+from .decisions import async_evaluate_provider_questions
 from .entity import OpenAIBaseLLMEntity
+from .providers import default_decision_model, is_deepseek, resolve_provider_entry, uses_chat_completions
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigSubentry
@@ -46,7 +48,23 @@ async def async_setup_entry(
     """Set up AI Task entities."""
     for subentry in config_entry.subentries.values():
         if subentry.subentry_type == "ai_task_data":
-            entity: ai_task.AITaskEntity = OpenAITaskEntity(config_entry, subentry)
+            try:
+                provider = resolve_provider_entry(
+                    hass, config_entry, subentry.data, "model", require_loaded=False
+                )
+            except HomeAssistantError:
+                chat_compatible = False
+                deepseek = False
+                vision = False
+            else:
+                deepseek = is_deepseek(provider)
+                chat_compatible = uses_chat_completions(provider)
+                vision = supports_chat_attachments(
+                    provider, subentry.data.get(CONF_CHAT_MODEL) or DEEPSEEK_DEFAULT_MODEL
+                )
+            entity: ai_task.AITaskEntity = OpenAITaskEntity(
+                config_entry, subentry, text_connection=chat_compatible or deepseek, vision=vision
+            )
         elif subentry.subentry_type == "ai_task_evaluate":
             entity = OpenAIEvaluationEntity(config_entry, subentry)
         else:
@@ -64,16 +82,19 @@ class OpenAITaskEntity(
 ):
     """OpenAI AI Task entity."""
 
-    def __init__(self, entry: OpenAIConfigEntry, subentry: ConfigSubentry) -> None:
+    def __init__(
+        self, entry: OpenAIConfigEntry, subentry: ConfigSubentry, *,
+        text_connection: bool = False, vision: bool = False
+    ) -> None:
         """Initialize the entity."""
         super().__init__(entry, subentry)
-        self._attr_supported_features = (
-            ai_task.AITaskEntityFeature.GENERATE_DATA
-            | ai_task.AITaskEntityFeature.SUPPORT_ATTACHMENTS
-        )
-        model = self.subentry.data.get(CONF_CHAT_MODEL, RECOMMENDED_CHAT_MODEL)
-        if not model.startswith(tuple(UNSUPPORTED_IMAGE_MODELS)):
-            self._attr_supported_features |= ai_task.AITaskEntityFeature.GENERATE_IMAGE
+        self._attr_supported_features = ai_task.AITaskEntityFeature.GENERATE_DATA
+        if vision or not text_connection:
+            self._attr_supported_features |= ai_task.AITaskEntityFeature.SUPPORT_ATTACHMENTS
+        if not text_connection:
+            model = self.subentry.data.get(CONF_CHAT_MODEL, RECOMMENDED_CHAT_MODEL)
+            if not model.startswith(tuple(UNSUPPORTED_IMAGE_MODELS)):
+                self._attr_supported_features |= ai_task.AITaskEntityFeature.GENERATE_IMAGE
 
     @override
     async def _async_generate_data(
@@ -224,9 +245,10 @@ class OpenAIEvaluationEntity(ai_task.AITaskEntity, OpenAIBaseLLMEntity):
                 )
             decision_input = [{"role": "user", "content": content}]
 
-        answers = await async_evaluate_questions(
-            self.entry.runtime_data,
-            self.subentry.data.get(CONF_CHAT_MODEL, RECOMMENDED_DECISION_MODEL),
+        provider = resolve_provider_entry(self.hass, self.entry, self.subentry.data, "evaluation")
+        answers = await async_evaluate_provider_questions(
+            provider,
+            self.subentry.data.get(CONF_CHAT_MODEL) or default_decision_model(provider),
             decision_input,
             task.questions,
         )

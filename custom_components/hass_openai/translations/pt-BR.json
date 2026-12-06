@@ -21,24 +21,31 @@
                 "data": {
                     "api_key": "Chave de API",
                     "base_url": "URL base da API",
+                    "api_protocol": "Protocolo da API",
                     "elevenlabs_api_key": "Chave de API da ElevenLabs",
                     "remove_elevenlabs_key": "Remover a chave salva da ElevenLabs"
                 },
                 "data_description": {
                     "api_key": "Preencha ao mudar a URL base. Deixe em branco para manter a chave salva na URL atual.",
                     "base_url": "Deixe em branco para usar https://api.openai.com/v1. Inclua o caminho da API, como /v1.",
+                    "api_protocol": "Automático usa Chat Completions no DeepSeek e Responses nos demais endpoints.",
                     "elevenlabs_api_key": "Opcional. Deixe em branco para manter a chave salva da ElevenLabs."
                 },
                 "description": "Atualize a conexão com a API ou habilite a ElevenLabs para áudio."
             },
             "user": {
                 "data": {
+                    "name": "Nome da conexão",
                     "api_key": "Chave de API",
                     "base_url": "URL base da API",
+                    "api_protocol": "Protocolo da API",
+                    "connection_only": "Adicionar apenas a conexão",
                     "elevenlabs_api_key": "Chave de API da ElevenLabs"
                 },
                 "data_description": {
                     "api_key": "Use a chave do serviço na URL escolhida.",
+                    "api_protocol": "Automático usa Chat Completions no DeepSeek e Responses nos demais endpoints.",
+                    "connection_only": "Use esta conexão em perfis existentes na aba Modelos e provedores.",
                     "base_url": "Deixe em branco para usar https://api.openai.com/v1. Inclua o caminho da API, como /v1.",
                     "elevenlabs_api_key": "Opcional. Habilita o reconhecimento e a síntese de voz da ElevenLabs."
                 },

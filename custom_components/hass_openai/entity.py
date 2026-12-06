@@ -71,6 +71,7 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.json import json_dumps
 from homeassistant.util import slugify
 
+from .chat_completions import async_chat_completions, supports_chat_attachments
 from .const import (
     CONF_CHAT_MODEL,
     CONF_CODE_INTERPRETER,
@@ -92,6 +93,7 @@ from .const import (
     CONF_WEB_SEARCH_REGION,
     CONF_WEB_SEARCH_TIMEZONE,
     CONF_WEB_SEARCH_USER_LOCATION,
+    DEEPSEEK_DEFAULT_MODEL,
     DEFAULT_STT_MODEL,
     DOMAIN,
     LOGGER,
@@ -110,6 +112,7 @@ from .const import (
     RECOMMENDED_WEB_SEARCH_INLINE_CITATIONS,
     UNSUPPORTED_EXTENDED_CACHE_RETENTION_MODELS,
 )
+from .providers import is_deepseek, resolve_provider_entry, uses_chat_completions
 from .schema import adjust_schema
 
 if TYPE_CHECKING:
@@ -547,6 +550,41 @@ class OpenAIBaseLLMEntity(Entity):
                 conversation.SystemContent(content=system_prompt),
                 *chat_content[1:],
             ]
+        provider = resolve_provider_entry(self.hass, self.entry, options, "model")
+        client = provider.runtime_data
+        deepseek = is_deepseek(provider)
+        model = options.get(CONF_CHAT_MODEL) or (
+            DEEPSEEK_DEFAULT_MODEL if deepseek else RECOMMENDED_CHAT_MODEL
+        )
+        if uses_chat_completions(provider):
+            last_content = chat_content[-1]
+            attachments = last_content.attachments if last_content.role == "user" else None
+            if force_image:
+                raise HomeAssistantError("Esta conexão não gera imagens.")
+            if attachments and not supports_chat_attachments(provider, model):
+                raise HomeAssistantError("Este modelo não aceita imagens anexadas.")
+            await async_chat_completions(
+                client,
+                chat_log,
+                self.entity_id,
+                chat_content,
+                deepseek=deepseek,
+                provider_id=provider.entry_id,
+                model=model,
+                tools=[
+                    _format_tool(tool, chat_log.llm_api.custom_serializer)
+                    for tool in chat_log.llm_api.tools
+                ] if chat_log.llm_api else (),
+                max_tokens=options.get(CONF_MAX_TOKENS, RECOMMENDED_MAX_TOKENS),
+                max_iterations=max_iterations,
+                temperature=options.get(CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE),
+                top_p=options.get(CONF_TOP_P, RECOMMENDED_TOP_P),
+                reasoning_effort=options.get(CONF_REASONING_EFFORT, RECOMMENDED_REASONING_EFFORT),
+                origin_instructions=origin_instructions,
+                structure=_format_structured_output(structure, chat_log.llm_api) if structure else None,
+                images=[(item.path, item.mime_type) for item in attachments or ()],
+            )
+            return
         messages = _convert_content_to_param(chat_content)
         if origin_instructions:
             # Keep origin instructions out of the chat log reused across turns.
@@ -558,7 +596,7 @@ class OpenAIBaseLLMEntity(Entity):
             )
 
         model_args = ResponseCreateParamsStreaming(
-            model=options.get(CONF_CHAT_MODEL, RECOMMENDED_CHAT_MODEL),
+            model=model,
             input=messages,
             max_output_tokens=options.get(CONF_MAX_TOKENS, RECOMMENDED_MAX_TOKENS),
             safety_identifier=chat_log.conversation_id,
@@ -711,8 +749,6 @@ class OpenAIBaseLLMEntity(Entity):
                 "schema": _format_structured_output(structure, chat_log.llm_api),
                 "strict": True,
             }
-
-        client = self.entry.runtime_data
 
         # To prevent infinite loops, we limit the number of iterations
         for _iteration in range(max_iterations):

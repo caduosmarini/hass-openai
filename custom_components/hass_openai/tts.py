@@ -7,7 +7,7 @@ import re
 from typing import TYPE_CHECKING, Any, Literal, override
 
 import httpx
-from openai import OpenAIError, omit
+from openai import AsyncOpenAI, OpenAIError, omit
 from propcache.api import cached_property
 
 from homeassistant.components.tts import (
@@ -19,7 +19,7 @@ from homeassistant.components.tts import (
     TtsAudioType,
     Voice,
 )
-from homeassistant.config_entries import ConfigSubentry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import CONF_PROMPT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -31,6 +31,7 @@ from .const import (
     CONF_ELEVENLABS_API_KEY,
     CONF_ELEVENLABS_VOICE_ID,
     CONF_PROVIDER,
+    CONF_PROVIDER_ENTRY,
     CONF_TTS_SPEED,
     DEFAULT_ELEVENLABS_TTS_MODEL,
     DEFAULT_TTS_MODEL,
@@ -40,8 +41,14 @@ from .const import (
     REALTIME_TTS_MODELS,
     RECOMMENDED_TTS_SPEED,
 )
+from .deepseek_audio import (
+    DEEPSEEK_TTS_VOICES,
+    DeepSeekAudioClient,
+    uses_deepseek_audio,
+)
 from .elevenlabs import ElevenLabsClient
 from .entity import OpenAIBaseLLMEntity
+from .providers import is_deepseek, is_official_openai, resolve_provider_entry
 from .realtime_tts import (
     STREAMING_WAV_HEADER,
     async_stream_realtime,
@@ -79,6 +86,10 @@ _READING_BOUNDARY = re.compile(
     r"[.!?…][\"'”’\])]*\s+|(?:[!?…]|(?<!\d)\.)[\"'”’\])]*$|\n[ \t]*\n"
 )
 _MIN_EARLY_READING_LENGTH = 24
+# https://api-docs.deepseek.com/guides/tts/
+_DEEPSEEK_LANGUAGES = (
+    "zh-CN zh-HK en-US en-GB ja-JP ko-KR ms-MY ar-SA id-ID th-TH vi-VN"
+).split()
 
 # https://elevenlabs.io/docs/overview/models
 _ELEVENLABS_MULTILINGUAL_LANGUAGES = (
@@ -107,6 +118,16 @@ _ELEVENLABS_MODEL_LANGUAGES = {
     "eleven_v3": _ELEVENLABS_V3_LANGUAGES,
     "eleven_v4": _ELEVENLABS_V4_LANGUAGES,
 }
+
+
+def _speech_settings_hash(*settings: object) -> str:
+    """Distinguish cached speech when a model uses a different connection."""
+    return hashlib.sha256(repr(settings).encode()).hexdigest()
+
+
+def _configured_deepseek_voice(model: str) -> str:
+    """Use the saved voice or the provider default for older profiles."""
+    return model if model in DEEPSEEK_TTS_VOICES else DEEPSEEK_TTS_VOICES[0]
 
 
 async def async_setup_entry(
@@ -197,6 +218,9 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
     # Unused, but required by base class.
     # The models detect the input language automatically.
     _attr_default_language = "en-US"
+    _deepseek_supported_voices = [
+        Voice(voice, voice.title()) for voice in DEEPSEEK_TTS_VOICES
+    ]
 
     # https://platform.openai.com/docs/guides/text-to-speech#voice-options
     _supported_voices = [
@@ -246,11 +270,21 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
     @override
     def async_get_supported_voices(self, language: str) -> list[Voice]:
         """Return a list of supported voices for a language."""
+        if uses_deepseek_audio(self.hass, self.entry, self.subentry.data):
+            return self._deepseek_supported_voices
         if self._model in _LEGACY_OPENAI_TTS_MODELS:
             return self._legacy_supported_voices
         if self._model in REALTIME_TTS_MODELS:
             return self._realtime_supported_voices
         return self._supported_voices
+
+    @property
+    @override
+    def supported_languages(self) -> list[str]:
+        """Advertise the selected provider's speech languages."""
+        if uses_deepseek_audio(self.hass, self.entry, self.subentry.data):
+            return _DEEPSEEK_LANGUAGES
+        return self._attr_supported_languages
 
     @cached_property
     @override
@@ -261,23 +295,47 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
             ATTR_VOICE: voices[0].voice_id,
             ATTR_PREFERRED_FORMAT: "mp3",
         }
+        settings = self.subentry.data
+        if uses_deepseek_audio(self.hass, self.entry, settings):
+            voice = _configured_deepseek_voice(self._model)
+            return {
+                ATTR_VOICE: voice,
+                ATTR_PREFERRED_FORMAT: "wav",
+                "speech_settings_hash": _speech_settings_hash(
+                    "deepseek", settings.get(CONF_PROVIDER_ENTRY), voice
+                ),
+            }
         if self._model in REALTIME_TTS_MODELS:
             options[ATTR_PREFERRED_FORMAT] = "wav"
             # Home Assistant hashes these options to find cached audio.
             speech_settings = (
                 self._model,
-                self.subentry.data.get(CONF_PROMPT),
-                self.subentry.data.get(CONF_TTS_SPEED, RECOMMENDED_TTS_SPEED),
+                settings.get(CONF_PROMPT),
+                settings.get(CONF_TTS_SPEED, RECOMMENDED_TTS_SPEED),
             )
-            options["speech_settings_hash"] = hashlib.sha256(
-                repr(speech_settings).encode()
-            ).hexdigest()
+            if provider := settings.get(CONF_PROVIDER_ENTRY):
+                speech_settings += (provider,)
+            options["speech_settings_hash"] = _speech_settings_hash(*speech_settings)
+        elif provider := settings.get(CONF_PROVIDER_ENTRY):
+            options["speech_settings_hash"] = _speech_settings_hash(self._model, provider)
         return options
+
+    def _speech_client(self, provider_entry: ConfigEntry, model: str) -> AsyncOpenAI:
+        """Get the selected compatible transport for OpenAI-style speech."""
+        if (
+            model in REALTIME_TTS_MODELS
+            and (self.subentry.data.get(CONF_PROVIDER_ENTRY) or is_deepseek(provider_entry))
+            and not is_official_openai(provider_entry)
+        ):
+            raise HomeAssistantError("Select an OpenAI connection for Realtime speech")
+        return provider_entry.runtime_data
 
     @override
     def async_supports_streaming_input(self) -> bool:
         """Enable Assist's streaming input and output for Realtime models."""
-        return self._model in REALTIME_TTS_MODELS
+        return self._model in REALTIME_TTS_MODELS and not uses_deepseek_audio(
+            self.hass, self.entry, self.subentry.data
+        )
 
     @override
     async def async_stream_tts_audio(
@@ -286,6 +344,10 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
         """Stream one WAV container, starting once a readable passage is ready."""
         options = {**self.subentry.data, **request.options}
         model = options.get(CONF_CHAT_MODEL) or self._model
+        provider = resolve_provider_entry(
+            self.hass, self.entry, self.subentry.data, "model"
+        )
+        client = self._speech_client(provider, model)
         voice, speed, instructions = self._realtime_reading_options(options)
 
         async def stream_wav() -> AsyncGenerator[bytes, None]:
@@ -294,7 +356,7 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
                 async for passage in passages:
                     async with aclosing(
                         async_stream_realtime(
-                            self.entry.runtime_data,
+                            client,
                             model=model,
                             voice=voice,
                             text=passage,
@@ -339,9 +401,20 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
     ) -> TtsAudioType:
         """Load tts audio file from the engine."""
 
+        provider = resolve_provider_entry(
+            self.hass, self.entry, self.subentry.data, "model"
+        )
+        if is_deepseek(provider):
+            voice = options.get(ATTR_VOICE)
+            if voice not in DEEPSEEK_TTS_VOICES:
+                voice = _configured_deepseek_voice(self._model)
+            return "wav", await DeepSeekAudioClient(self.hass, provider).synthesize(
+                message, voice
+            )
+
         options = {**self.subentry.data, **options}
-        client = self.entry.runtime_data
         model = options.get(CONF_CHAT_MODEL) or self._model
+        client = self._speech_client(provider, model)
         if model in REALTIME_TTS_MODELS:
             voice, speed, instructions = self._realtime_reading_options(options)
             return "wav", await async_synthesize_realtime(
@@ -425,14 +498,18 @@ class ElevenLabsTTSEntity(TextToSpeechEntity):
     def __init__(
         self, hass: HomeAssistant, entry: OpenAIConfigEntry, subentry: ConfigSubentry
     ) -> None:
-        """Initialize the model, voice, and ElevenLabs client."""
-        key = entry.data.get(CONF_ELEVENLABS_API_KEY)
-        self._client = ElevenLabsClient(hass, key) if key else None
+        """Initialize the model, voice, and connection settings."""
+        self._hass = hass
+        self._entry = entry
+        self._speech_options = subentry.data
         self._model = subentry.data.get(CONF_CHAT_MODEL, DEFAULT_ELEVENLABS_TTS_MODEL)
         self._voice_id = subentry.data.get(CONF_ELEVENLABS_VOICE_ID)
         if self._voice_id:
             self._attr_default_options = {ATTR_VOICE: self._voice_id}
-        self._attr_available = self._client is not None and bool(self._voice_id)
+            if provider := subentry.data.get(CONF_PROVIDER_ENTRY):
+                self._attr_default_options["speech_settings_hash"] = _speech_settings_hash(
+                    self._model, provider
+                )
         self._attr_name = subentry.title
         self._attr_supported_languages = _ELEVENLABS_MODEL_LANGUAGES.get(
             self._model, _ELEVENLABS_FLASH_LANGUAGES
@@ -446,6 +523,23 @@ class ElevenLabsTTSEntity(TextToSpeechEntity):
             entry_type=DeviceEntryType.SERVICE,
         )
 
+    def _elevenlabs_key(self) -> str | None:
+        """Look up the key on the selected connection."""
+        try:
+            entry = resolve_provider_entry(
+                self._hass, self._entry, self._speech_options, "model",
+                require_loaded=False,
+            )
+        except HomeAssistantError:
+            return None
+        return entry.data.get(CONF_ELEVENLABS_API_KEY)
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Report whether the selected connection has a key and a voice."""
+        return bool(self._voice_id and self._elevenlabs_key())
+
     @callback
     @override
     def async_get_supported_voices(self, language: str) -> list[Voice]:
@@ -457,13 +551,13 @@ class ElevenLabsTTSEntity(TextToSpeechEntity):
         self, message: str, language: str, options: dict[str, Any]
     ) -> TtsAudioType:
         """Generate MP3 audio using the ElevenLabs model and voice."""
-        if self._client is None:
+        if not (key := self._elevenlabs_key()):
             raise HomeAssistantError("Configure the ElevenLabs API key before using TTS")
         if not (voice_id := options.get(ATTR_VOICE) or self._voice_id):
             raise HomeAssistantError("Configure an ElevenLabs voice before using TTS")
 
         try:
-            audio = await self._client.synthesize(
+            audio = await ElevenLabsClient(self._hass, key).synthesize(
                 message,
                 model_id=self._model,
                 voice_id=voice_id,

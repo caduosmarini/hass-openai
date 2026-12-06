@@ -13,6 +13,7 @@ from homeassistant.components import stt
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import CONF_PROMPT
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -33,8 +34,14 @@ from .const import (
     STT_LANGUAGE_AUTO,
     STT_LANGUAGE_PREFERRED,
 )
+from .deepseek_audio import (
+    DEEPSEEK_MAX_AUDIO_BYTES,
+    DeepSeekAudioClient,
+    uses_deepseek_audio,
+)
 from .elevenlabs import ElevenLabsClient
 from .entity import OpenAIBaseLLMEntity
+from .providers import is_deepseek, resolve_provider_entry
 
 if TYPE_CHECKING:
     from . import OpenAIConfigEntry
@@ -51,6 +58,12 @@ _ELEVENLABS_LANGUAGES = (
     "pt-BR pt-PT pa ro ru sr sn sd si sk sl so es sw sv ta tg te th tr uk umb "
     "ur uz vi cy wo xh zu"
 ).split()
+# https://api-docs.deepseek.com/guides/asr/
+_DEEPSEEK_LANGUAGES = (
+    "zh-CN zh-HK en-US en-GB ja-JP ko-KR de-DE fr-FR es-ES es-MX pt-BR pt-PT "
+    "it-IT ru-RU ar-SA hi-IN id-ID vi-VN th-TH tr-TR ms-MY fil-PH pl-PL hu-HU"
+).split()
+_DEEPSEEK_WAV_RATES = {8000, 16000, 22050, 24000, 32000, 44100, 48000}
 
 
 def _transcription_languages(
@@ -139,10 +152,14 @@ class AudioStreamSTTEntity(stt.SpeechToTextEntity):
         return [stt.AudioChannels.CHANNEL_MONO, stt.AudioChannels.CHANNEL_STEREO]
 
 
-async def _async_read_audio(stream: AsyncIterable[bytes]) -> bytes:
+async def _async_read_audio(
+    stream: AsyncIterable[bytes], *, maximum: int | None = None
+) -> bytes:
     """Collect the audio chunks received from Home Assistant."""
     audio = bytearray()
     async for chunk in stream:
+        if maximum is not None and len(audio) + len(chunk) > maximum:
+            raise HomeAssistantError("DeepSeek requires an audio file up to 8 MiB")
         audio.extend(chunk)
     return bytes(audio)
 
@@ -163,8 +180,28 @@ class OpenAISTTEntity(AudioStreamSTTEntity, OpenAIBaseLLMEntity):
 
     @property
     @override
+    def supported_bit_rates(self) -> list[stt.AudioBitRates]:
+        """DeepSeek's WAV endpoint requires 16-bit PCM."""
+        if uses_deepseek_audio(self.hass, self.entry, self.subentry.data):
+            return [stt.AudioBitRates.BITRATE_16]
+        return super().supported_bit_rates
+
+    @property
+    @override
+    def supported_sample_rates(self) -> list[stt.AudioSampleRates]:
+        """Advertise rates the selected provider can handle."""
+        if uses_deepseek_audio(self.hass, self.entry, self.subentry.data):
+            return [
+                rate for rate in stt.AudioSampleRates if rate.value in _DEEPSEEK_WAV_RATES
+            ]
+        return super().supported_sample_rates
+
+    @property
+    @override
     def supported_languages(self) -> list[str]:
         """Return a list of supported languages."""
+        if uses_deepseek_audio(self.hass, self.entry, self.subentry.data):
+            return _DEEPSEEK_LANGUAGES
         # https://developers.openai.com/api/docs/guides/speech-to-text#supported-languages
         # The model may also transcribe the audio in other
         # languages but with lower quality
@@ -234,12 +271,39 @@ class OpenAISTTEntity(AudioStreamSTTEntity, OpenAIBaseLLMEntity):
         self, metadata: stt.SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> stt.SpeechResult:
         """Process an audio stream to STT service."""
+        options = self.subentry.data
+        try:
+            provider_entry = resolve_provider_entry(
+                self.hass, self.entry, options, "model"
+            )
+        except HomeAssistantError:
+            _LOGGER.warning("Could not select the configured transcription provider")
+            return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+
+        if is_deepseek(provider_entry):
+            try:
+                audio_data = await _async_read_audio(
+                    stream, maximum=DEEPSEEK_MAX_AUDIO_BYTES
+                )
+                if audio_data and metadata.format == stt.AudioFormats.WAV and not (
+                    audio_data.startswith(b"RIFF") and audio_data[8:12] == b"WAVE"
+                ):
+                    audio_data = _add_wav_header(audio_data, metadata)
+                text = await DeepSeekAudioClient(self.hass, provider_entry).transcribe(
+                    audio_data, metadata.format.value
+                )
+            except HomeAssistantError as err:
+                _LOGGER.warning("%s", err)
+            else:
+                if text:
+                    return stt.SpeechResult(text, stt.SpeechResultState.SUCCESS)
+            return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+
         audio_data = await _async_read_audio(stream)
         if metadata.format == stt.AudioFormats.WAV:
             audio_data = _add_wav_header(audio_data, metadata)
 
-        options = self.subentry.data
-        client = self.entry.runtime_data
+        client = provider_entry.runtime_data
         model = options.get(CONF_CHAT_MODEL, DEFAULT_STT_MODEL)
         languages = _transcription_languages(options, metadata.language)
         language = languages[0] if languages else None
@@ -284,12 +348,11 @@ class ElevenLabsSTTEntity(AudioStreamSTTEntity):
     def __init__(
         self, hass: HomeAssistant, entry: OpenAIConfigEntry, subentry: ConfigSubentry
     ) -> None:
-        """Initialize the model and its ElevenLabs client."""
-        key = entry.data.get(CONF_ELEVENLABS_API_KEY)
-        self._client = ElevenLabsClient(hass, key) if key else None
+        """Initialize the model and its connection settings."""
+        self._hass = hass
+        self._entry = entry
         self._model = subentry.data.get(CONF_CHAT_MODEL, DEFAULT_ELEVENLABS_STT_MODEL)
         self._transcription_options = subentry.data
-        self._attr_available = self._client is not None
         self._attr_unique_id = subentry.subentry_id
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, subentry.subentry_id)},
@@ -298,6 +361,23 @@ class ElevenLabsSTTEntity(AudioStreamSTTEntity):
             model=self._model,
             entry_type=DeviceEntryType.SERVICE,
         )
+
+    def _elevenlabs_key(self) -> str | None:
+        """Look up the key on the selected connection."""
+        try:
+            entry = resolve_provider_entry(
+                self._hass, self._entry, self._transcription_options, "model",
+                require_loaded=False,
+            )
+        except HomeAssistantError:
+            return None
+        return entry.data.get(CONF_ELEVENLABS_API_KEY)
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Report whether the selected connection has an ElevenLabs key."""
+        return bool(self._elevenlabs_key())
 
     @property
     @override
@@ -310,7 +390,7 @@ class ElevenLabsSTTEntity(AudioStreamSTTEntity):
         self, metadata: stt.SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> stt.SpeechResult:
         """Transcribe the incoming audio with ElevenLabs."""
-        if self._client is None:
+        if not (key := self._elevenlabs_key()):
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)
 
         audio = await _async_read_audio(stream)
@@ -326,7 +406,7 @@ class ElevenLabsSTTEntity(AudioStreamSTTEntity):
             self._transcription_options, metadata.language
         )
         try:
-            text = await self._client.transcribe(
+            text = await ElevenLabsClient(self._hass, key).transcribe(
                 audio,
                 filename=f"audio.{extension}",
                 content_type=f"audio/{extension}",

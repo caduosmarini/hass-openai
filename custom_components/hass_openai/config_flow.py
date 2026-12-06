@@ -36,7 +36,7 @@ from homeassistant.const import (
     EntityStateAttribute,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import TemplateError
+from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import llm, template
 from homeassistant.helpers.field_visibility import FieldCondition
 from homeassistant.helpers.selector import (
@@ -67,8 +67,13 @@ from homeassistant.helpers.typing import VolDictType
 
 from . import create_client, get_base_url
 from .assist_snapshot import AssistSnapshot, async_assist_snapshot_info
+from .providers import resolve_provider_entry
 from .const import (
+    API_PROTOCOL_AUTO,
+    API_PROTOCOL_CHAT,
+    API_PROTOCOL_RESPONSES,
     CONF_AREA_INSTRUCTIONS,
+    CONF_API_PROTOCOL,
     CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_CODE_INTERPRETER,
@@ -76,6 +81,8 @@ from .const import (
     CONF_CONVERSATION_ROUTES,
     CONF_CONVERSATION_SHORTCUTS,
     CONF_DECISIONS_MIN_CONFIDENCE,
+    CONF_DECISIONS_MODEL,
+    CONF_DECISIONS_PROVIDER_ENTRY,
     CONF_DECISIONS_TRIAGE_CONFIDENCE,
     CONF_DECISION_CHOICES,
     CONF_DECISION_QUESTIONS,
@@ -91,6 +98,7 @@ from .const import (
     CONF_PRELOAD_ASSIST_ENTITIES,
     CONF_PRO_MODE,
     CONF_PROVIDER,
+    CONF_PROVIDER_ENTRY,
     CONF_RELAY_NOISE_REDUCTION,
     CONF_RELAY_SESSION_OPTIONS,
     CONF_RELAY_SPEED,
@@ -131,6 +139,7 @@ from .const import (
     CONF_WEB_SEARCH_USER_LOCATION,
     DEFAULT_AI_TASK_NAME,
     DEFAULT_BASE_URL,
+    DEEPSEEK_BASE_URL,
     DEFAULT_CONVERSATION_NAME,
     DEFAULT_ELEVENLABS_STT_MODEL,
     DEFAULT_ELEVENLABS_TTS_MODEL,
@@ -394,9 +403,22 @@ STEP_REAUTH_DATA_SCHEMA = probatio.Schema(
         probatio.Required(probatio.Secret(CONF_API_KEY)): str,
     }
 )
+_API_PROTOCOL_SELECTOR = SelectSelector(
+    SelectSelectorConfig(
+        options=[
+            SelectOptionDict(label="Automático / Automatic", value=API_PROTOCOL_AUTO),
+            SelectOptionDict(label="Responses API", value=API_PROTOCOL_RESPONSES),
+            SelectOptionDict(label="Chat Completions", value=API_PROTOCOL_CHAT),
+        ],
+        mode=SelectSelectorMode.DROPDOWN,
+    )
+)
 STEP_USER_DATA_SCHEMA = STEP_REAUTH_DATA_SCHEMA.extend(
     {
+        probatio.Optional(CONF_NAME): str,
         probatio.Optional(CONF_BASE_URL): str,
+        probatio.Optional(CONF_API_PROTOCOL, default=API_PROTOCOL_AUTO): _API_PROTOCOL_SELECTOR,
+        probatio.Optional("connection_only", default=False): bool,
         probatio.Optional(probatio.Secret(CONF_ELEVENLABS_API_KEY)): str,
     }
 )
@@ -404,6 +426,7 @@ STEP_RECONFIGURE_DATA_SCHEMA = probatio.Schema(
     {
         probatio.Optional(probatio.Secret(CONF_API_KEY)): str,
         probatio.Optional(CONF_BASE_URL): str,
+        probatio.Optional(CONF_API_PROTOCOL, default=API_PROTOCOL_AUTO): _API_PROTOCOL_SELECTOR,
         probatio.Optional(probatio.Secret(CONF_ELEVENLABS_API_KEY)): str,
     }
 )
@@ -480,6 +503,11 @@ class OpenAIConfigFlow(ConfigFlow, domain=DOMAIN):
                         data.pop(CONF_BASE_URL, None)
                 except httpx.InvalidURL:
                     errors[CONF_BASE_URL] = "invalid_base_url"
+                protocol = user_input.get(CONF_API_PROTOCOL, API_PROTOCOL_AUTO)
+                if protocol == API_PROTOCOL_AUTO:
+                    data.pop(CONF_API_PROTOCOL, None)
+                else:
+                    data[CONF_API_PROTOCOL] = protocol
 
                 if user_input.get(CONF_REMOVE_ELEVENLABS_KEY):
                     data.pop(CONF_ELEVENLABS_API_KEY, None)
@@ -504,10 +532,23 @@ class OpenAIConfigFlow(ConfigFlow, domain=DOMAIN):
                     if entry.update_listeners:
                         return self.async_update_and_abort(entry, data=data)
                     return self.async_update_reload_and_abort(entry, data=data)
+                endpoint = httpx.URL(get_base_url(data))
+                deepseek = endpoint.scheme == "https" and endpoint.host == httpx.URL(DEEPSEEK_BASE_URL).host
+                if deepseek:
+                    title = "DeepSeek"
+                elif get_base_url(data) == DEFAULT_BASE_URL:
+                    title = DEFAULT_ENTRY_TITLE
+                else:
+                    title = f"{DEFAULT_ENTRY_TITLE} · {endpoint.host}"
+                connection_only = (
+                    user_input.get("connection_only")
+                    or protocol == API_PROTOCOL_CHAT
+                    or (protocol == API_PROTOCOL_AUTO and deepseek)
+                )
                 return self.async_create_entry(
-                    title=DEFAULT_ENTRY_TITLE,
+                    title=user_input.get(CONF_NAME, "").strip() or title,
                     data=data,
-                    subentries=[
+                    subentries=[] if connection_only else [
                         {
                             "subentry_type": "conversation",
                             "data": RECOMMENDED_CONVERSATION_OPTIONS,
@@ -544,7 +585,15 @@ class OpenAIConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id=step_id,
             data_schema=self.add_suggested_values_to_schema(
-                schema, {CONF_BASE_URL: suggested_url}
+                schema,
+                {
+                    CONF_BASE_URL: suggested_url,
+                    CONF_API_PROTOCOL: (user_input or {}).get(
+                        CONF_API_PROTOCOL, saved_data.get(CONF_API_PROTOCOL, API_PROTOCOL_AUTO)
+                    ),
+                    "connection_only": (user_input or {}).get("connection_only", False),
+                    CONF_NAME: (user_input or {}).get(CONF_NAME, ""),
+                },
             ),
             errors=errors,
             description_placeholders={
@@ -692,12 +741,15 @@ class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
         entry = self._get_entry()
         if entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="entry_not_loaded")
-        if get_base_url(entry.data) != DEFAULT_BASE_URL:
-            return self.async_abort(reason="relay_official_endpoint_required")
 
         subentry = (
             self._get_reconfigure_subentry() if step_id == "reconfigure" else None
         )
+        saved = subentry.data if subentry is not None else {}
+        try:
+            resolve_provider_entry(self.hass, entry, saved, "realtime", require_loaded=False)
+        except HomeAssistantError:
+            return self.async_abort(reason="relay_official_endpoint_required")
         schema: VolDictType = {}
         if subentry is None:
             schema[probatio.Required(CONF_NAME, default="Relay Realtime")] = str
@@ -733,8 +785,9 @@ class OpenAIRealtimeRelayFlowHandler(ConfigSubentryFlow):
             }
         )
 
-        saved = subentry.data if subentry is not None else {}
         options = dict(saved if user_input is None else user_input)
+        if CONF_PROVIDER_ENTRY in saved:
+            options[CONF_PROVIDER_ENTRY] = saved[CONF_PROVIDER_ENTRY]
         token = options.pop(CONF_RELAY_TOKEN, "")
         options.pop(CONF_RELAY_TOKEN_HASH, None)
         recalculate = options.pop(CONF_RECALCULATE_TOKEN_ESTIMATE, False)
@@ -988,9 +1041,13 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                 errors[CONF_CHAT_MODEL] = "model_not_supported"
 
             if not errors and not recalculate and user_input[CONF_RECOMMENDED]:
+                if CONF_PROVIDER_ENTRY in options:
+                    user_input[CONF_PROVIDER_ENTRY] = options[CONF_PROVIDER_ENTRY]
                 if is_conversation:
                     for field in (
                         CONF_CONVERSATION_ROUTES,
+                        CONF_DECISIONS_MODEL,
+                        CONF_DECISIONS_PROVIDER_ENTRY,
                         CONF_DECISIONS_MIN_CONFIDENCE,
                         CONF_DECISIONS_TRIAGE_CONFIDENCE,
                         CONF_HISTORY_LIMIT,
@@ -1419,18 +1476,21 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
             return self.async_abort(reason="entry_not_loaded")
 
         provider = self.options.get(CONF_PROVIDER, PROVIDER_OPENAI)
-        has_elevenlabs_key = bool(entry.data.get(CONF_ELEVENLABS_API_KEY))
+        has_elevenlabs_key = self._has_elevenlabs_key()
         if user_input is None and not has_elevenlabs_key and provider == PROVIDER_OPENAI:
             return await self.async_step_init()
 
         if user_input is not None:
             selection = user_input[CONF_PROVIDER]
+            connection = {
+                CONF_PROVIDER_ENTRY: self.options[CONF_PROVIDER_ENTRY]
+            } if CONF_PROVIDER_ENTRY in self.options else {}
             if selection == PROVIDER_ELEVENLABS:
                 if provider != selection:
-                    self.options = {CONF_PROVIDER: selection}
+                    self.options = {CONF_PROVIDER: selection, **connection}
                 return await self.async_step_elevenlabs()
             if selection != provider:
-                self.options = self.openai_options.copy()
+                self.options = {**self.openai_options, **connection}
             return await self.async_step_init()
 
         providers = [PROVIDER_OPENAI]
@@ -1454,6 +1514,16 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
             ),
         )
 
+    def _has_elevenlabs_key(self) -> bool:
+        entry = self._get_entry()
+        try:
+            provider = resolve_provider_entry(
+                self.hass, entry, self.options, "model", require_loaded=False
+            )
+        except HomeAssistantError:
+            return False
+        return bool(provider.data.get(CONF_ELEVENLABS_API_KEY))
+
     async def async_step_elevenlabs(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
@@ -1461,7 +1531,7 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
         entry = self._get_entry()
         if entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="entry_not_loaded")
-        if not entry.data.get(CONF_ELEVENLABS_API_KEY):
+        if not self._has_elevenlabs_key():
             return self.async_abort(reason="elevenlabs_key_required")
 
         provider_schema: VolDictType = {}

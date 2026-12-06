@@ -24,11 +24,13 @@
         "data": {
           "api_key": "API key",
           "base_url": "API base URL",
+          "api_protocol": "API protocol",
           "elevenlabs_api_key": "ElevenLabs API key",
           "remove_elevenlabs_key": "Remove the saved ElevenLabs key"
         },
         "data_description": {
           "api_key": "Required when changing the API base URL. Leave blank to keep the saved key at the current URL.",
+          "api_protocol": "Automatic uses Chat Completions for DeepSeek and Responses for other endpoints.",
           "base_url": "Leave blank to use https://api.openai.com/v1. Include the API path, such as /v1.",
           "elevenlabs_api_key": "Optional. Leave blank to keep the saved ElevenLabs key."
         },
@@ -36,12 +38,17 @@
       },
       "user": {
         "data": {
+          "name": "Connection name",
           "api_key": "API key",
           "base_url": "API base URL",
+          "api_protocol": "API protocol",
+          "connection_only": "Add only the connection",
           "elevenlabs_api_key": "ElevenLabs API key"
         },
         "data_description": {
           "api_key": "Use the key for the service at the selected URL.",
+          "api_protocol": "Automatic uses Chat Completions for DeepSeek and Responses for other endpoints.",
+          "connection_only": "Use this connection in existing profiles under Models and providers.",
           "base_url": "Leave blank to use https://api.openai.com/v1. Include the API path, such as /v1.",
           "elevenlabs_api_key": "Optional. Enables ElevenLabs for speech recognition and synthesis."
         },

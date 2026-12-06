@@ -52,6 +52,8 @@ class ConversationTrace:
         questions: Mapping[str, ai_task.EvaluationQuestion],
         answers: Mapping[str, ai_task.EvaluationAnswer],
         minimum: float | None,
+        *,
+        estimated: bool = False,
     ) -> None:
         """Record a bounded summary of the actual call and its answers."""
         details = []
@@ -95,6 +97,7 @@ class ConversationTrace:
             "decisions_call", outcome=status, count=len(questions),
             call={
                 "kind": kind, "minimum": minimum, "questions": details,
+                "estimated": estimated,
                 "omitted_questions": len(questions) - len(details),
             },
         )

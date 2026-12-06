@@ -25,11 +25,9 @@ from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.typing import UNDEFINED, ConfigType, UndefinedType
 
 from .const import (
-    CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_REASONING_SUMMARY,
     DEFAULT_AI_TASK_NAME,
-    DEFAULT_BASE_URL,
     DEFAULT_EVALUATION_NAME,
     DEFAULT_NAME,
     DEFAULT_STT_NAME,
@@ -42,6 +40,7 @@ from .const import (
     RECOMMENDED_STT_OPTIONS,
     RECOMMENDED_TTS_OPTIONS,
 )
+from .providers import cache_provider_models, connection_base_url as get_base_url
 from .realtime_relay import RealtimeRelayView
 
 PLATFORMS = (Platform.AI_TASK, Platform.CONVERSATION, Platform.STT, Platform.TTS)
@@ -50,11 +49,6 @@ PANEL_PATH = "hass-openai"
 PANEL_MODULE_URL = f"/{DOMAIN}/panel.js"
 
 type OpenAIConfigEntry = ConfigEntry[openai.AsyncClient]
-
-
-def get_base_url(data: Mapping[str, Any]) -> str:
-    """Return the configured endpoint or the official OpenAI endpoint."""
-    return data.get(CONF_BASE_URL) or DEFAULT_BASE_URL
 
 
 def create_client(hass: HomeAssistant, data: Mapping[str, Any]) -> openai.AsyncClient:
@@ -110,13 +104,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: OpenAIConfigEntry) -> No
     _ = await hass.async_add_executor_job(client.platform_headers)
 
     try:
-        await client.models.list(timeout=10.0)
+        models = await client.models.list(timeout=10.0)
     except openai.AuthenticationError as err:
         raise ConfigEntryAuthFailed(err) from err
     except openai.OpenAIError as err:
         raise ConfigEntryNotReady(err) from err
 
     entry.runtime_data = client
+    cache_provider_models(hass, entry, [model.id for model in models.data])
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

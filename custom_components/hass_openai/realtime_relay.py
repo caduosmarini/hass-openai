@@ -17,19 +17,19 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
-    CONF_BASE_URL,
     CONF_CHAT_MODEL,
     CONF_RELAY_SESSION_OPTIONS,
     CONF_RELAY_TOKEN_HASH,
-    DEFAULT_BASE_URL,
     DOMAIN,
     LOGGER,
     REALTIME_RELAY_INHERIT,
     REALTIME_RELAY_PATH,
     REALTIME_RELAY_SUBENTRY_TYPE,
 )
+from .providers import is_official_openai, resolve_provider_entry
 from .realtime_settings import apply_realtime_session_options, is_realtime_model
 from .relay_context import (
     DATA_ECHO_CONTEXT_ESTIMATES,
@@ -81,7 +81,6 @@ class RealtimeRelayView(HomeAssistantView):
             entry is None
             or entry.domain != DOMAIN
             or entry.state is not ConfigEntryState.LOADED
-            or (entry.data.get(CONF_BASE_URL) or DEFAULT_BASE_URL) != DEFAULT_BASE_URL
         ):
             raise web.HTTPUnauthorized()
         subentry = entry.subentries.get(subentry_id)
@@ -95,6 +94,18 @@ class RealtimeRelayView(HomeAssistantView):
             raise web.HTTPUnauthorized()
 
         options = subentry.data
+        try:
+            provider_entry = resolve_provider_entry(self.hass, entry, options, "model")
+        except HomeAssistantError:
+            raise web.HTTPServiceUnavailable(
+                text="The selected Realtime provider is unavailable"
+            ) from None
+        if not is_official_openai(provider_entry) or not (
+            api_key := provider_entry.data.get(CONF_API_KEY)
+        ):
+            raise web.HTTPServiceUnavailable(
+                text="The Realtime relay requires an OpenAI connection"
+            )
         session_options = options.get(CONF_RELAY_SESSION_OPTIONS, {})
         configured_model = session_options.get(CONF_CHAT_MODEL)
         model = (
@@ -125,9 +136,7 @@ class RealtimeRelayView(HomeAssistantView):
         try:
             async with _OpenAIConnection(
                 upstream_url,
-                additional_headers={
-                    "Authorization": f"Bearer {entry.data[CONF_API_KEY]}"
-                },
+                additional_headers={"Authorization": f"Bearer {api_key}"},
                 proxy=None,
                 logger=_UPSTREAM_LOGGER,
                 open_timeout=_OPEN_TIMEOUT,

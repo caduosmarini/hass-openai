@@ -26,6 +26,7 @@ from .const import (
     CONF_CONVERSATION_ROUTES,
     CONF_CONVERSATION_SHORTCUTS,
     CONF_DECISIONS_MIN_CONFIDENCE,
+    CONF_DECISIONS_MODEL,
     CONF_DECISIONS_TRIAGE_CONFIDENCE,
     CONF_DECISION_QUESTIONS,
     CONF_DECISIONS_ENABLED,
@@ -34,7 +35,6 @@ from .const import (
     DEFAULT_DECISIONS_MIN_CONFIDENCE,
     DEFAULT_DECISIONS_TRIAGE_CONFIDENCE,
     DOMAIN,
-    RECOMMENDED_DECISION_MODEL,
 )
 from .conversation_history import (
     ConversationTrace,
@@ -57,7 +57,7 @@ from .decision_routes import (
 )
 from .decisions import (
     MAX_DECISIONS_QUESTIONS,
-    async_evaluate_questions,
+    async_evaluate_provider_questions,
     conversation_questions,
 )
 from .entity import OpenAIBaseLLMEntity
@@ -66,6 +66,7 @@ from .instructions import (
     async_origin_area_name,
     async_origin_instructions,
 )
+from .providers import default_decision_model, is_deepseek, resolve_provider_entry
 from .routing_choices import TRIAGE_QUESTION, RoutingResult, async_route_request
 
 PARALLEL_UPDATES = 0
@@ -537,11 +538,15 @@ class OpenAIConversationEntity(
             return {}
         answers = {}
         outcome = "unanswered"
+        estimated = False
         try:
-            async with asyncio.timeout(_DECISIONS_TIMEOUT):
-                answers = await async_evaluate_questions(
-                    self.entry.runtime_data.with_options(max_retries=0),
-                    RECOMMENDED_DECISION_MODEL,
+            options = self.subentry.data
+            provider = resolve_provider_entry(self.hass, self.entry, options, "decisions")
+            estimated = is_deepseek(provider)
+            async with asyncio.timeout(8 if estimated else _DECISIONS_TIMEOUT):
+                answers = await async_evaluate_provider_questions(
+                    provider,
+                    options.get(CONF_DECISIONS_MODEL) or default_decision_model(provider),
                     text,
                     questions,
                     skip_refusals=skip_refusals,
@@ -562,7 +567,7 @@ class OpenAIConversationEntity(
                 {TRIAGE_QUESTION: questions[TRIAGE_QUESTION], **questions}
                 if TRIAGE_QUESTION in questions else questions
             )
-            trace.decision_call(call_kind, outcome, trace_questions, answers, minimum)
+            trace.decision_call(call_kind, outcome, trace_questions, answers, minimum, estimated=estimated)
         return answers
 
     async def _async_shortcut(

@@ -5,6 +5,7 @@
  */
 
 const TABS = [
+  ["models", "Modelos e provedores"],
   ["shortcuts", "Atalhos"],
   ["prompts", "Prompts"],
   ["inventory", "Inventário e tokens"],
@@ -22,6 +23,19 @@ const TRANSCRIBERS = [
   "gpt-4o-transcribe", "gpt-4o-mini-transcribe",
 ];
 const INHERIT = ["inherit", "Usar configuração do Echo"];
+const PROFILE_NAMES = {
+  conversation: "Conversa",
+  ai_task_data: "Tarefas de IA",
+  ai_task_evaluate: "Avaliação",
+  stt: "Transcrição",
+  tts: "Síntese de voz",
+  realtime_relay: "Relay Realtime",
+};
+const TEXT_MODELS = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.4-mini", "gpt-4o-mini"];
+const DEEPSEEK_MODELS = ["deepseek-flash", "deepseek-v4-pro"];
+const DEEPSEEK_TRANSCRIBER = "deepseek-asr";
+const DEEPSEEK_VOICES = ["stella", "tide"];
+const SPEECH_MODELS = ["gpt-4o-mini-tts", "tts-1", "tts-1-hd", "gpt-realtime-2.1-mini", "gpt-realtime-2.1"];
 const DRAFTS = new WeakMap();
 const HISTORY_DATE = new Intl.DateTimeFormat("pt-BR", {dateStyle: "short", timeStyle: "medium"});
 const HISTORY_PERCENT = new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1});
@@ -949,6 +963,7 @@ class HassOpenAIPanel extends HTMLElement {
         (entry.subentries ?? []).map((item) => ({
           ...item, entryId: entry.id, entryTitle: entry.title,
         })));
+      this._providers = result.providers ?? [];
       const areas = result.areas ?? [];
       this._areaChoices = namedChoices(areas);
       this._deviceChoices = namedChoices(result.devices ?? [],
@@ -972,14 +987,17 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   _eligibleForTab(profile, tab) {
-    return (!["shortcuts", "history"].includes(tab) || profile.type === "conversation")
-      && (tab !== "relay" || profile.type === "realtime_relay");
+    if (tab === "models") return true;
+    if (["shortcuts", "history"].includes(tab)) return profile.type === "conversation";
+    if (tab === "relay") return profile.type === "realtime_relay";
+    return ["conversation", "realtime_relay"].includes(profile.type);
   }
 
   _selectProfile(profile, tab = this._tab) {
     if (!profile || this._saving) return;
     this._profile = profile;
-    this._tab = this._eligibleForTab(profile, tab) ? tab : "prompts";
+    this._tab = this._eligibleForTab(profile, tab) ? tab
+      : this._eligibleForTab(profile, "prompts") ? "prompts" : "models";
     const previousDraft = this._drafts.get(profile.id);
     if (!previousDraft || !Object.keys(this._patch(previousDraft)).length) {
       this._drafts.set(profile.id, {
@@ -1013,13 +1031,15 @@ class HassOpenAIPanel extends HTMLElement {
     const profile = this._profile;
     const choices = this._profiles.map((item) => [
       item.id,
-      item.title + " · " + (item.type === "conversation" ? "Conversa" : "Relay Realtime")
+      item.title + " · " + (PROFILE_NAMES[item.type] ?? item.type)
         + (this._profiles.some((other) => other.entryId !== item.entryId) ? " · " + item.entryTitle : ""),
     ]);
     this._scope.replaceChildren(field("Configuração selecionada",
       selectControl(profile.id, choices, (id) =>
         this._selectProfile(this._profiles.find((item) => item.id === id)))));
-    const tabs = TABS.filter(([key]) => key !== "history" || profile.type === "conversation");
+    const tabs = ["conversation", "realtime_relay"].includes(profile.type)
+      ? TABS.filter(([key]) => key !== "history" || profile.type === "conversation")
+      : TABS.filter(([key]) => this._eligibleForTab(profile, key));
     this._tabs.replaceChildren(...tabs.map(([key, label], index) => el("button", {
       type: "button", class: "tab", role: "tab", id: "tab-" + key,
       "aria-selected": String(key === this._tab), "aria-controls": "panel-content",
@@ -1045,11 +1065,138 @@ class HassOpenAIPanel extends HTMLElement {
       return [region(this._tab === "relay" ? "Nenhum Relay Realtime configurado" : "Nenhum agente de conversa configurado",
         "Adicione a configuração em Dispositivos e serviços.")];
     }
+    if (this._tab === "models") return this._models();
     if (this._tab === "shortcuts") return this._shortcuts();
     if (this._tab === "prompts") return this._prompts();
     if (this._tab === "inventory") return this._inventory();
     if (this._tab === "history") return this._history();
     return this._relay();
+  }
+
+  _models() {
+    const profile = this._profile;
+    const fields = this._draft.fields;
+    const owner = this._providers.find(({id}) => id === profile.entryId);
+    const audio = ["stt", "tts"].includes(profile.type);
+    const elevenlabs = audio && profile.audio_provider === "elevenlabs";
+    const relay = profile.type === "realtime_relay";
+    const decisionsProfile = profile.type === "ai_task_evaluate";
+    const conversation = profile.type === "conversation";
+    const supportsDecisions = (provider) => provider?.decisions || provider?.deepseek;
+    const supportsModel = (provider) => {
+      if (!provider) return false;
+      if (relay) return provider?.official;
+      if (elevenlabs) return provider?.elevenlabs;
+      if (decisionsProfile) return supportsDecisions(provider);
+      return true;
+    };
+    const connection = (id) => this._providers.find((provider) => provider.id === id);
+    const providerLabel = (provider) => {
+      const peers = this._providers.filter(({title}) => title === provider.title);
+      return peers.length > 1 ? `${provider.title} · ${provider.id.slice(-6)}` : provider.title;
+    };
+
+    const feature = (title, help, {providerKey, modelKey, supports, models, modelHint, guidance}) => {
+      const storedModel = () => relay ? fields.session_options?.chat_model : fields[modelKey];
+      const setModel = (value) => {
+        if (relay) this._update("session_options", {...fields.session_options, chat_model: value || "inherit"});
+        else this._update(modelKey, value || null);
+      };
+      const options = this._providers.filter(supports).map((provider) => [provider.id, providerLabel(provider)]);
+      const list = el("datalist", {id: `model-choices-${modelKey}`});
+      const note = el("p");
+      const model = editText("Modelo", storedModel() === "inherit" ? "" : storedModel(), setModel, {
+        list: list.id, help: "Escolha uma sugestão ou informe o ID do modelo.",
+      });
+      const input = model.querySelector("input");
+      const label = model.querySelector("span");
+      const modelHelp = model.querySelector("small");
+      const refresh = () => {
+        const providerId = fields[providerKey];
+        const provider = providerId ? connection(providerId) : owner;
+        list.replaceChildren(...[...new Set(models(provider))].map((id) => el("option", {value: id})));
+        input.placeholder = modelHint(provider);
+        label.textContent = provider?.deepseek && !elevenlabs && profile.type === "tts" ? "Voz padrão"
+          : modelKey === "decisions_model" ? "Modelo do Decisions" : "Modelo";
+        input.readOnly = Boolean(provider?.deepseek && !elevenlabs && profile.type === "stt");
+        if (input.readOnly) input.value = DEEPSEEK_TRANSCRIBER;
+        modelHelp.hidden = input.readOnly;
+        note.textContent = (provider || providerId) && !supports(provider)
+          ? "Selecione uma conexão compatível com este recurso."
+          : guidance(provider);
+        note.hidden = !note.textContent;
+      };
+      const select = selectControl(fields[providerKey], options, (id) => {
+        const previous = fields[providerKey] ? connection(fields[providerKey]) : owner;
+        const provider = id ? connection(id) : owner;
+        const current = storedModel();
+        this._update(providerKey, id || null);
+        if (!relay && !elevenlabs && provider?.deepseek !== previous?.deepseek) {
+          if (provider?.deepseek && (audio || !current || current === modelHint(previous))) {
+            const value = modelHint(provider);
+            setModel(value);
+            input.value = value;
+          } else if (previous?.deepseek && (audio || (provider?.official && current === DEEPSEEK_MODELS[0]))) {
+            setModel("");
+            input.value = "";
+          }
+        }
+        refresh();
+      }, {placeholder: `Usar conexão do perfil · ${profile.entryTitle}`});
+      refresh();
+      return region(title, help, el("div", {class: "grid"}, field("Conexão", select), model), list, note);
+    };
+    const modelChoices = (provider) => {
+      if (relay) return RELAY_MODELS;
+      if (decisionsProfile) return provider?.deepseek ? DEEPSEEK_MODELS : [profile.default_model].filter(Boolean);
+      if (elevenlabs) return profile.type === "stt" ? ["scribe_v3", "scribe_v2"] : ["eleven_multilingual_v2", "eleven_flash_v2_5", "eleven_turbo_v2_5"];
+      if (audio) {
+        if (provider?.deepseek) return profile.type === "stt" ? [DEEPSEEK_TRANSCRIBER] : DEEPSEEK_VOICES;
+        const known = profile.type === "stt" ? [...TRANSCRIBERS, "whisper-1"] : SPEECH_MODELS;
+        if (provider?.official) return known;
+        return provider?.models?.length ? provider.models : known.filter((id) => !id.startsWith("gpt-realtime") || profile.type === "stt");
+      }
+      if (provider?.deepseek) return [...DEEPSEEK_MODELS, ...(provider.models ?? [])];
+      return provider?.official || !provider?.models?.length ? TEXT_MODELS : provider.models;
+    };
+    const guidance = (provider) => {
+      if (relay) return "";
+      if (provider?.deepseek && !elevenlabs && profile.type === "tts") return "A síntese do DeepSeek aceita as vozes Stella e Tide. O suporte a português não é documentado.";
+      if (provider?.deepseek && !elevenlabs && profile.type === "stt") return "O DeepSeek usa um único modelo de transcrição.";
+      if (provider?.deepseek && decisionsProfile) return "O DeepSeek faz a avaliação por texto e estima a confiança das respostas.";
+      if (audio && !elevenlabs && !provider?.official) return profile.type === "tts"
+        ? "A conexão precisa oferecer síntese de voz compatível. Para síntese Realtime, selecione a OpenAI."
+        : "A conexão precisa oferecer uma API de transcrição compatível.";
+      if (!audio && provider?.protocol === "chat_completions") return "Chat Completions aceita texto e ferramentas do Home Assistant. Busca na web e interpretador de código da API Responses não se aplicam a essa conexão.";
+      return "";
+    };
+    const primary = feature(conversation ? "Modelo principal" : PROFILE_NAMES[profile.type],
+      elevenlabs ? "Conexão usada pelo ElevenLabs. O provedor de áudio e a voz ficam nas opções do perfil em Dispositivos e serviços." : null, {
+        providerKey: "provider_entry", modelKey: "chat_model",
+        supports: supportsModel, models: modelChoices,
+        modelHint: (provider) => {
+          if (relay) return "Usar configuração do Echo";
+          if (provider?.deepseek && !elevenlabs) {
+            if (profile.type === "stt") return DEEPSEEK_TRANSCRIBER;
+            if (profile.type === "tts") return DEEPSEEK_VOICES[0];
+            return DEEPSEEK_MODELS[0];
+          }
+          return profile.default_model ?? "";
+        },
+        guidance,
+      });
+    return [
+      primary,
+      conversation ? feature("Decisions", "Conexão usada na triagem, na escolha das ações e nas perguntas do prompt.", {
+        providerKey: "decisions_provider_entry", modelKey: "decisions_model",
+        supports: supportsDecisions,
+        models: (provider) => provider?.deepseek ? DEEPSEEK_MODELS : [profile.default_decisions_model].filter(Boolean),
+        modelHint: (provider) => provider?.deepseek ? DEEPSEEK_MODELS[0] : profile.default_decisions_model ?? "",
+        guidance: (provider) => provider?.deepseek ? "O DeepSeek classifica o pedido por texto e estima os percentuais de confiança." : "",
+      }) : null,
+      region("Conexões disponíveis", "Adicione ou edite conexões e chaves em Dispositivos e serviços.",
+        el("a", {href: "/config/integrations/integration/hass_openai"}, "Gerenciar conexões")),
+    ].filter(Boolean);
   }
 
   _update(key, value) {
@@ -1670,6 +1817,7 @@ class HassOpenAIPanel extends HTMLElement {
     return el("details", {class: "disclosure settings-box history-call", "data-call": number, open},
       el("summary", {}, `Ver chamada ${number} do Decisions`),
       el("div", {class: "history-call-body"},
+        call.estimated ? el("p", {}, "Percentuais estimados pelo DeepSeek.") : null,
         Number.isFinite(call.minimum) ? el("p", {}, "Limite de confiança · ", percent(call.minimum)) : null,
         (call.questions ?? []).map((question) => el("div", {class: "history-question"},
           el("strong", {}, "Pergunta enviada",
@@ -1794,7 +1942,7 @@ class HassOpenAIPanel extends HTMLElement {
       selected: "Opção que seria aplicada",
       fallback: "Seguiria para a conversa normal.",
       no_options: "Nenhuma opção do Decisions se aplica à origem escolhida.",
-      unavailable: "O cliente da OpenAI está indisponível.",
+      unavailable: decision?.error ?? "A conexão do Decisions está indisponível.",
       error: "O Decisions não respondeu ou o teste expirou.",
     }[decision?.status];
     const percent = new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 3});
@@ -1829,6 +1977,7 @@ class HassOpenAIPanel extends HTMLElement {
         "O dispositivo de origem está sem cômodo no Home Assistant. Atalhos restritos a um cômodo só entram se também estiverem vinculados a esse dispositivo.") : null,
       matches("Atalhos disponíveis para essa origem", response.eligible_shortcuts ?? []),
       decision ? el("div", {}, el("h3", {}, "Decisions"),
+        decision.estimated_confidence ? el("p", {}, "Percentuais estimados pelo DeepSeek.") : null,
         decision.calls ? el("p", {}, decision.calls === 1 ? "1 chamada" : `${decision.calls} chamadas`) : null,
         decision.min_confidence !== undefined ? el("p", {},
           `Limites usados · triagem ${decision.triage_confidence}% · ação ${decision.min_confidence}%`) : null,
