@@ -91,7 +91,12 @@ def cache_provider_models(hass: HomeAssistant, entry: ConfigEntry, models: list[
     """Keep a small model catalog from the successful connection check."""
     catalogs = hass.data.setdefault(_MODELS_KEY, {})
     catalogs[entry.entry_id] = sorted(set(models))[:300]
-    entry.async_on_unload(lambda: catalogs.pop(entry.entry_id, None))
+
+    @callback
+    def clear_models() -> None:
+        catalogs.pop(entry.entry_id, None)
+
+    entry.async_on_unload(clear_models)
 
 
 @callback
