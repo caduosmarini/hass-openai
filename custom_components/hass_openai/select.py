@@ -1,38 +1,57 @@
 """Expose the active voice profile to Home Assistant and its automations."""
 
 from homeassistant.components.select import SelectEntity
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity, RestoredExtraData
 
-from .voice_profiles import DATA_SELECTED_VOICE_PROFILES, DEFAULT_PROFILE_OPTIONS, voice_profiles
+from .const import DOMAIN
+from .voice_profiles import (
+    DATA_SELECTED_VOICE_PROFILES,
+    DEFAULT_PROFILE_OPTIONS,
+    voice_profile_select_unique_id,
+    voice_profiles,
+)
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     """Add one shared voice profile selector for each connection with synthesis."""
-    if any(subentry.subentry_type == "tts" for subentry in entry.subentries.values()):
-        async_add_entities([VoiceProfileSelect(hass, entry)])
+    for subentry in entry.subentries.values():
+        if subentry.subentry_type == "tts":
+            async_add_entities(
+                [VoiceProfileSelect(hass, entry, subentry)],
+                config_subentry_id=subentry.subentry_id,
+            )
+            return
 
 
 class VoiceProfileSelect(SelectEntity, RestoreEntity):
     """Select a saved voice profile by name and restore it by stable ID."""
 
     _attr_entity_category = EntityCategory.CONFIG
+    _attr_has_entity_name = True
     _attr_icon = "mdi:account-voice"
     _attr_should_poll = False
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, subentry: ConfigSubentry
+    ) -> None:
         """Build the options for the lifetime of this configuration."""
         self._entry_id = entry.entry_id
         portuguese = hass.config.language.split("-")[0] == "pt"
-        label = "Perfil de voz" if portuguese else "Voice profile"
         self._default = DEFAULT_PROFILE_OPTIONS["pt" if portuguese else "en"]
-        self._attr_name = f"{entry.title} {label}"
-        self._attr_unique_id = f"{entry.entry_id}_voice_profile"
+        self._attr_name = "Perfil de voz" if portuguese else "Voice profile"
+        self._attr_unique_id = voice_profile_select_unique_id(entry.entry_id)
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, subentry.subentry_id)},
+            name=subentry.title,
+            entry_type=DeviceEntryType.SERVICE,
+        )
         self._ids_by_name: dict[str, str | None] = {self._default: None}
         self._ids_by_name.update(
             (profile["name"], profile["id"]) for profile in voice_profiles(entry)

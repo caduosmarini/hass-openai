@@ -10,6 +10,7 @@ from typing import Any
 
 import openai
 
+from homeassistant import loader
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
@@ -34,6 +35,7 @@ from .const import (
     DEFAULT_TTS_NAME,
     DOMAIN,
     LOGGER,
+    PANEL_PATH,
     RECOMMENDED_AI_TASK_OPTIONS,
     RECOMMENDED_EVALUATION_OPTIONS,
     RECOMMENDED_REASONING_SUMMARY,
@@ -51,7 +53,6 @@ PLATFORMS = (
     Platform.TTS,
 )
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PANEL_PATH = "hass-openai"
 PANEL_MODULE_URL = f"/{DOMAIN}/panel.js"
 
 type OpenAIConfigEntry = ConfigEntry[openai.AsyncClient]
@@ -77,6 +78,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     async_register_configuration_services(hass)
     if frontend.DOMAIN in hass.config.components:
+        integration = await loader.async_get_integration(hass, DOMAIN)
         async_register_panel_api(hass)
         await hass.http.async_register_static_paths(
             [
@@ -93,7 +95,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             webcomponent_name="hass-openai-panel",
             sidebar_title="OpenAI Personalizado",
             sidebar_icon="mdi:robot-outline",
-            module_url=PANEL_MODULE_URL,
+            module_url=f"{PANEL_MODULE_URL}?v={integration.version}",
             require_admin=True,
             config_panel_domain=DOMAIN,
         )

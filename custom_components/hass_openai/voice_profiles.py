@@ -7,7 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.util.hass_dict import HassKey
 
-from .const import CONF_VOICE_PROFILES, DOMAIN
+from .const import CONF_VOICE_PROFILES, DOMAIN, PANEL_PATH
 
 DATA_SELECTED_VOICE_PROFILES: HassKey[dict[str, str]] = HassKey(
     f"{DOMAIN}_selected_voice_profiles"
@@ -21,6 +21,16 @@ class VoiceProfile(TypedDict):
     id: str
     name: str
     prompt: str
+
+
+def voice_profile_select_unique_id(entry_id: str) -> str:
+    """Keep the selector's registry identity across updates."""
+    return f"{entry_id}_voice_profile"
+
+
+def voice_profile_panel_url(subentry_id: str) -> str:
+    """Open the voice settings for a synthesis device from its device page."""
+    return f"homeassistant://{PANEL_PATH}?tab=voice&subentry_id={subentry_id}"
 
 
 def voice_profiles(

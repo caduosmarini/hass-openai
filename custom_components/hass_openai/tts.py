@@ -53,7 +53,7 @@ from .realtime_tts import (
     async_stream_realtime,
     async_synthesize_realtime,
 )
-from .voice_profiles import async_voice_profile_prompt
+from .voice_profiles import async_voice_profile_prompt, voice_profile_panel_url
 
 if TYPE_CHECKING:
     from . import OpenAIConfigEntry
@@ -264,6 +264,9 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
         super().__init__(entry, subentry)
         self._model = subentry.data.get(CONF_CHAT_MODEL) or DEFAULT_TTS_MODEL
         self._attr_device_info["model"] = self._model
+        self._attr_device_info["configuration_url"] = voice_profile_panel_url(
+            subentry.subentry_id
+        )
         self._attr_name = subentry.title
 
     @callback
@@ -524,6 +527,7 @@ class ElevenLabsTTSEntity(TextToSpeechEntity):
         self._attr_unique_id = subentry.subentry_id
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, subentry.subentry_id)},
+            configuration_url=voice_profile_panel_url(subentry.subentry_id),
             name=subentry.title,
             manufacturer="ElevenLabs",
             model=self._model,

@@ -9,6 +9,7 @@ from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.helpers import llm
 
 DOMAIN = "hass_openai"
+PANEL_PATH = "hass-openai"
 LOGGER: logging.Logger = logging.getLogger(__package__)
 
 DEFAULT_ENTRY_TITLE = "OpenAI Personalizado"

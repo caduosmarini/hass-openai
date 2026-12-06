@@ -6,6 +6,7 @@
 
 const TABS = [
   ["models", "Modelos e provedores"],
+  ["voice", "Perfis de voz"],
   ["shortcuts", "Atalhos"],
   ["prompts", "Prompts"],
   ["inventory", "Inventário e tokens"],
@@ -913,6 +914,7 @@ class HassOpenAIPanel extends HTMLElement {
     this._hass = hass;
     this._menu.hass = hass;
     this.toggleAttribute("dark", Boolean(hass?.themes?.darkMode));
+    this._syncVoiceSelector();
     const connection = hass?.connection ?? hass;
     if (this.isConnected && connection && connection !== this._connection) {
       this._connection = connection;
@@ -963,6 +965,7 @@ class HassOpenAIPanel extends HTMLElement {
       this._profiles = (result.entries ?? []).flatMap((entry) =>
         (entry.subentries ?? []).map((item) => ({
           ...item, entryId: entry.id, entryTitle: entry.title,
+          voiceProfileEntityId: entry.voice_profile_entity_id,
         })));
       this._providers = result.providers ?? [];
       const areas = result.areas ?? [];
@@ -970,10 +973,15 @@ class HassOpenAIPanel extends HTMLElement {
       this._deviceChoices = namedChoices(result.devices ?? [],
         new Map(areas.map(({id, name}) => [id, name])));
       this._entities = result.entities ?? [];
+      const url = new URLSearchParams(window.location.search);
+      const voiceProfile = url.get("tab") === "voice"
+        ? this._profiles.find((item) => item.type === "tts" && item.id === url.get("subentry_id"))
+          ?? this._profiles.find((item) => item.type === "tts")
+        : null;
       const profile = this._profiles.find((item) => item.id === this._profile?.id)
-        ?? this._profiles.find((item) => item.type === "conversation") ?? this._profiles[0];
+        ?? voiceProfile ?? this._profiles.find((item) => item.type === "conversation") ?? this._profiles[0];
       this._message("");
-      if (profile) this._selectProfile(profile);
+      if (profile) this._selectProfile(profile, profile === voiceProfile ? "voice" : this._tab);
       else {
         this._profile = null;
         this._content.replaceChildren(region("Configure uma conta",
@@ -989,6 +997,7 @@ class HassOpenAIPanel extends HTMLElement {
 
   _eligibleForTab(profile, tab) {
     if (tab === "models") return true;
+    if (tab === "voice") return profile.type === "tts";
     if (["shortcuts", "history"].includes(tab)) return profile.type === "conversation";
     if (tab === "relay") return profile.type === "realtime_relay";
     return ["conversation", "realtime_relay"].includes(profile.type);
@@ -1015,8 +1024,10 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   _showTab(tab) {
+    const eligible = (item) => this._eligibleForTab(item, tab);
     const profile = this._eligibleForTab(this._profile, tab) ? this._profile
-      : this._profiles.find((item) => this._eligibleForTab(item, tab));
+      : this._profiles.find((item) => item.entryId === this._profile.entryId && eligible(item))
+        ?? this._profiles.find(eligible);
     if (profile) this._selectProfile(profile, tab);
     else {
       this._tab = tab;
@@ -1028,6 +1039,7 @@ class HassOpenAIPanel extends HTMLElement {
   _render() {
     ++this._previewSerial;
     this._previewArea = null;
+    this._voiceSelector = null;
     this._invalidatePhraseCatalog = null;
     const profile = this._profile;
     const choices = this._profiles.map((item) => [
@@ -1038,9 +1050,13 @@ class HassOpenAIPanel extends HTMLElement {
     this._scope.replaceChildren(field("Configuração selecionada",
       selectControl(profile.id, choices, (id) =>
         this._selectProfile(this._profiles.find((item) => item.id === id)))));
-    const tabs = ["conversation", "realtime_relay"].includes(profile.type)
-      ? TABS.filter(([key]) => key !== "history" || profile.type === "conversation")
-      : TABS.filter(([key]) => this._eligibleForTab(profile, key));
+    const tabs = TABS.filter(([key]) => {
+      if (key === "voice") return this._profiles.some((item) => item.type === "tts");
+      if (["conversation", "realtime_relay"].includes(profile.type)) {
+        return key !== "history" || profile.type === "conversation";
+      }
+      return this._eligibleForTab(profile, key);
+    });
     this._tabs.replaceChildren(...tabs.map(([key, label], index) => el("button", {
       type: "button", class: "tab", role: "tab", id: "tab-" + key,
       "aria-selected": String(key === this._tab), "aria-controls": "panel-content",
@@ -1058,6 +1074,7 @@ class HassOpenAIPanel extends HTMLElement {
     }, label)));
     this._content.setAttribute("aria-labelledby", "tab-" + this._tab);
     this._content.replaceChildren(...this._tabContent());
+    this._syncVoiceSelector();
     this._renderFooter();
   }
 
@@ -1067,6 +1084,7 @@ class HassOpenAIPanel extends HTMLElement {
         "Adicione a configuração em Dispositivos e serviços.")];
     }
     if (this._tab === "models") return this._models();
+    if (this._tab === "voice") return this._voiceSettings();
     if (this._tab === "shortcuts") return this._shortcuts();
     if (this._tab === "prompts") return this._prompts();
     if (this._tab === "inventory") return this._inventory();
@@ -1188,7 +1206,6 @@ class HassOpenAIPanel extends HTMLElement {
       });
     return [
       primary,
-      ...(profile.type === "tts" ? this._voiceSettings() : []),
       conversation ? feature("Decisions", "Conexão usada na triagem, na escolha das ações e nas perguntas do prompt.", {
         providerKey: "decisions_provider_entry", modelKey: "decisions_model",
         supports: supportsDecisions,
@@ -1218,16 +1235,48 @@ class HassOpenAIPanel extends HTMLElement {
           placeholder: "Use sotaque gaúcho e prefira ‘tu’ a ‘você’.",
         }),
       ], "Adicionar perfil de voz");
+    this._voiceSelector = {
+      entityId: this._profile.voiceProfileEntityId,
+      container: el("div", {"aria-live": "polite"}),
+    };
     return [
+      region("Perfil ativo", "Vale para a conversa e para a síntese compatível desta conexão.",
+        this._voiceSelector.container),
       region("Prompt de síntese",
         "Defina como este sintetizador deve falar. O prompt é aplicado em modelos OpenAI que aceitam instruções, incluindo Realtime.",
         editText("Instruções de síntese", fields.prompt, (value) => this._update("prompt", value), {
           multiline: true, className: "voice-prompt", placeholder: "Fale com calma e faça pausas curtas.",
         })),
-      region("Perfis de voz",
-        "Escolha o perfil ativo na entidade Perfil de voz da conexão. As instruções do perfil orientam a conversa e complementam o prompt de síntese nos modelos compatíveis.",
+      region("Perfis cadastrados",
+        "Use o perfil para definir sotaque, pronúncia e vocabulário.",
         profiles),
     ];
+  }
+
+  _syncVoiceSelector() {
+    const selector = this._voiceSelector;
+    if (!selector) return;
+    const {entityId, container} = selector;
+    const state = this._hass?.states?.[entityId];
+    if (container.hasChildNodes() && selector.lastState === state) return;
+    selector.lastState = state;
+    const options = state?.attributes?.options;
+    if (!options?.includes(state.state)) {
+      container.replaceChildren(el("p", {}, "A entidade de seleção do perfil está indisponível."));
+      return;
+    }
+    const control = selectControl(state.state, options.map((option) => [option, option]), async (option) => {
+      control.disabled = true;
+      try {
+        await this._hass.callService("select", "select_option", {entity_id: entityId, option});
+      } catch (error) {
+        control.value = this._hass.states?.[entityId]?.state ?? state.state;
+        this._message(formError(error, "Não foi possível trocar o perfil ativo."), true);
+      } finally {
+        control.disabled = false;
+      }
+    });
+    container.replaceChildren(field("Perfil de voz", control));
   }
 
   _update(key, value) {
@@ -1267,7 +1316,7 @@ class HassOpenAIPanel extends HTMLElement {
     const invalidLimit = this._content.querySelector("#history-limit:invalid, [data-decisions-confidence]:invalid");
     if (invalidLimit && !invalidLimit.reportValidity()) return;
     const profile = this._profile;
-    if (profile.type === "tts" && !this._validateVoiceProfiles()) return;
+    if (this._tab === "voice" && !this._validateVoiceProfiles()) return;
     this._saving = true;
     this._content.disabled = true;
     this._renderFooter();

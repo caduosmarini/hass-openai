@@ -18,7 +18,7 @@ from homeassistant.components import ai_task, conversation, websocket_api
 from homeassistant.components.homeassistant.const import DATA_EXPOSED_ENTITIES
 from homeassistant.components.input_select.const import DOMAIN as INPUT_SELECT
 from homeassistant.components.media_player.const import DOMAIN as MEDIA_PLAYER
-from homeassistant.components.select.const import ATTR_OPTIONS
+from homeassistant.components.select.const import ATTR_OPTIONS, DOMAIN as SELECT_DOMAIN
 from homeassistant.components.sensor import DOMAIN as SENSOR
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
@@ -154,6 +154,7 @@ from .routing_choices import FALLBACK_CHOICE, TRIAGE_QUESTION, async_route_reque
 from .voice_profiles import (
     async_voice_conversation_instructions,
     validate_voice_profiles,
+    voice_profile_select_unique_id,
     voice_profiles,
 )
 
@@ -707,6 +708,7 @@ def _async_get(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     entries = []
+    registry = er.async_get(hass)
     for entry in hass.config_entries.async_entries(DOMAIN):
         subentries = [
             _serialize_subentry(entry, subentry)
@@ -715,7 +717,14 @@ def _async_get(
         ]
         if subentries:
             entries.append(
-                {"id": entry.entry_id, "title": entry.title, "subentries": subentries}
+                {
+                    "id": entry.entry_id,
+                    "title": entry.title,
+                    "subentries": subentries,
+                    "voice_profile_entity_id": registry.async_get_entity_id(
+                        SELECT_DOMAIN, DOMAIN, voice_profile_select_unique_id(entry.entry_id)
+                    ),
+                }
             )
     connection.send_result(
         msg["id"], {"entries": entries, "providers": provider_choices(hass), **_async_panel_indexes(hass)}
