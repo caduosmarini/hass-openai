@@ -129,6 +129,7 @@ from .const import (
     CONF_TOP_P,
     CONF_TTS_SPEED,
     CONF_VERBOSITY,
+    CONF_VOICE_PROFILES,
     CONF_WEB_SEARCH,
     CONF_WEB_SEARCH_CITY,
     CONF_WEB_SEARCH_CONTEXT_SIZE,
@@ -1441,6 +1442,7 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
     elevenlabs_models: list[str]
     elevenlabs_requires_voice = False
     supports_transcription_language = False
+    shared_provider_settings: tuple[str, ...] = ()
 
     @abstractmethod
     async def async_step_init(
@@ -1482,15 +1484,17 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
 
         if user_input is not None:
             selection = user_input[CONF_PROVIDER]
-            connection = {
-                CONF_PROVIDER_ENTRY: self.options[CONF_PROVIDER_ENTRY]
-            } if CONF_PROVIDER_ENTRY in self.options else {}
+            shared = {
+                key: self.options[key]
+                for key in (CONF_PROVIDER_ENTRY, *self.shared_provider_settings)
+                if key in self.options
+            }
             if selection == PROVIDER_ELEVENLABS:
                 if provider != selection:
-                    self.options = {CONF_PROVIDER: selection, **connection}
+                    self.options = {CONF_PROVIDER: selection, **shared}
                 return await self.async_step_elevenlabs()
             if selection != provider:
-                self.options = {**self.openai_options, **connection}
+                self.options = {**self.openai_options, **shared}
             return await self.async_step_init()
 
         providers = [PROVIDER_OPENAI]
@@ -1747,6 +1751,7 @@ class OpenAISubentryTTSFlowHandler(AudioSubentryFlowHandler):
         "eleven_flash_v2",
     ]
     elevenlabs_requires_voice = True
+    shared_provider_settings = (CONF_PROMPT, CONF_VOICE_PROFILES)
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None

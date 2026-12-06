@@ -43,7 +43,13 @@ from .const import (
 from .providers import cache_provider_models, connection_base_url as get_base_url
 from .realtime_relay import RealtimeRelayView
 
-PLATFORMS = (Platform.AI_TASK, Platform.CONVERSATION, Platform.STT, Platform.TTS)
+PLATFORMS = (
+    Platform.AI_TASK,
+    Platform.CONVERSATION,
+    Platform.SELECT,
+    Platform.STT,
+    Platform.TTS,
+)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PANEL_PATH = "hass-openai"
 PANEL_MODULE_URL = f"/{DOMAIN}/panel.js"

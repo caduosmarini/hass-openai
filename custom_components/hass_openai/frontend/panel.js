@@ -188,6 +188,7 @@ const STYLE = `
     border-radius: 5px; padding: 9px 10px; min-height: 42px;
   }
   textarea { resize: vertical; min-height: 85px; }
+  textarea.voice-prompt { field-sizing: content; }
   .prompt-editor {
     --gutter: 46px;
     --editor-bg: var(--primary-background-color, #f5f7f8);
@@ -1187,6 +1188,7 @@ class HassOpenAIPanel extends HTMLElement {
       });
     return [
       primary,
+      ...(profile.type === "tts" ? this._voiceSettings() : []),
       conversation ? feature("Decisions", "Conexão usada na triagem, na escolha das ações e nas perguntas do prompt.", {
         providerKey: "decisions_provider_entry", modelKey: "decisions_model",
         supports: supportsDecisions,
@@ -1197,6 +1199,35 @@ class HassOpenAIPanel extends HTMLElement {
       region("Conexões disponíveis", "Adicione ou edite conexões e chaves em Dispositivos e serviços.",
         el("a", {href: "/config/integrations/integration/hass_openai"}, "Gerenciar conexões")),
     ].filter(Boolean);
+  }
+
+  _voiceSettings() {
+    const fields = this._draft.fields;
+    const profiles = this._rowList(
+      () => fields.voice_profiles ?? [],
+      (rows) => this._update("voice_profiles", rows),
+      {title: "Novo perfil", removeLabel: "Remover perfil", fields: () => ({
+        id: Array.from(crypto.getRandomValues(new Uint32Array(4)),
+          (part) => part.toString(16).padStart(8, "0")).join(""),
+        name: "", prompt: "",
+      })},
+      (row, change) => [
+        editText("Nome do perfil", row.name, (value) => change("name", value), {"data-voice-name": true}),
+        editText("Instruções do perfil", row.prompt, (value) => change("prompt", value), {
+          multiline: true, className: "voice-prompt", "data-voice-prompt": true,
+          placeholder: "Use sotaque gaúcho e prefira ‘tu’ a ‘você’.",
+        }),
+      ], "Adicionar perfil de voz");
+    return [
+      region("Prompt de síntese",
+        "Defina como este sintetizador deve falar. O prompt é aplicado em modelos OpenAI que aceitam instruções, incluindo Realtime.",
+        editText("Instruções de síntese", fields.prompt, (value) => this._update("prompt", value), {
+          multiline: true, className: "voice-prompt", placeholder: "Fale com calma e faça pausas curtas.",
+        })),
+      region("Perfis de voz",
+        "Escolha o perfil ativo na entidade Perfil de voz da conexão. As instruções do perfil orientam a conversa e complementam o prompt de síntese nos modelos compatíveis.",
+        profiles),
+    ];
   }
 
   _update(key, value) {
@@ -1236,6 +1267,7 @@ class HassOpenAIPanel extends HTMLElement {
     const invalidLimit = this._content.querySelector("#history-limit:invalid, [data-decisions-confidence]:invalid");
     if (invalidLimit && !invalidLimit.reportValidity()) return;
     const profile = this._profile;
+    if (profile.type === "tts" && !this._validateVoiceProfiles()) return;
     this._saving = true;
     this._content.disabled = true;
     this._renderFooter();
@@ -1270,6 +1302,27 @@ class HassOpenAIPanel extends HTMLElement {
       this._content.disabled = false;
       this._renderFooter();
     }
+  }
+
+  _validateVoiceProfiles() {
+    const names = new Set(["padrão", "default"]);
+    for (const input of this._content.querySelectorAll("[data-voice-name]")) {
+      const name = input.value.trim();
+      const key = name.toLocaleLowerCase("pt-BR");
+      let error = "";
+      if (!name) error = "Informe o nome do perfil.";
+      else if ([...name].length > 255) error = "Use até 255 caracteres no nome do perfil.";
+      else if (names.has(key)) error = "Escolha um nome diferente dos perfis existentes e de Padrão.";
+      input.setCustomValidity(error);
+      names.add(key);
+    }
+    for (const input of this._content.querySelectorAll("[data-voice-prompt]")) {
+      input.setCustomValidity(input.value.trim() ? "" : "Informe as instruções do perfil.");
+    }
+    const invalid = this._content.querySelector("[data-voice-name]:invalid, [data-voice-prompt]:invalid");
+    if (!invalid) return true;
+    invalid.closest("details").open = true;
+    return invalid.reportValidity();
   }
 
   _section(title, help, ...content) {
@@ -1319,7 +1372,8 @@ class HassOpenAIPanel extends HTMLElement {
       });
       const add = el("button", {type: "button", "data-add": "", onclick: () => {
         const open = openRows();
-        update([...current(), {...initial.fields}]);
+        const fields = typeof initial.fields === "function" ? initial.fields() : initial.fields;
+        update([...current(), {...fields}]);
         render([...open, true]);
         const added = container.querySelector(":scope > details:last-of-type");
         const input = [...added.querySelectorAll("input, select, textarea")].find((item) => item.getClientRects().length);

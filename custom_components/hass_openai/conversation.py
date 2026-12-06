@@ -68,6 +68,7 @@ from .instructions import (
 )
 from .providers import default_decision_model, is_deepseek, resolve_provider_entry
 from .routing_choices import TRIAGE_QUESTION, RoutingResult, async_route_request
+from .voice_profiles import async_voice_conversation_instructions
 
 PARALLEL_UPDATES = 0
 _LOGGER = logging.getLogger(__name__)
@@ -307,6 +308,8 @@ class OpenAIConversationEntity(
             system_prompt = core_prompt
 
         origin = async_origin_instructions(self.hass, options, user_input.device_id)
+        voice = async_voice_conversation_instructions(self.hass, self.entry)
+        origin = "\n\n".join(filter(None, (origin, voice)))
         if routes and not local_match and failure is None:
             evidence = user_input.text
             if any(question.include_context for question in routes):

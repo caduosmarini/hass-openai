@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any, Literal, override
 
 import httpx
 from openai import AsyncOpenAI, OpenAIError, omit
-from propcache.api import cached_property
 
 from homeassistant.components.tts import (
     ATTR_PREFERRED_FORMAT,
@@ -54,6 +53,7 @@ from .realtime_tts import (
     async_stream_realtime,
     async_synthesize_realtime,
 )
+from .voice_profiles import async_voice_profile_prompt
 
 if TYPE_CHECKING:
     from . import OpenAIConfigEntry
@@ -121,7 +121,7 @@ _ELEVENLABS_MODEL_LANGUAGES = {
 
 
 def _speech_settings_hash(*settings: object) -> str:
-    """Distinguish cached speech when a model uses a different connection."""
+    """Distinguish cached speech when synthesis settings change."""
     return hashlib.sha256(repr(settings).encode()).hexdigest()
 
 
@@ -286,7 +286,7 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
             return _DEEPSEEK_LANGUAGES
         return self._attr_supported_languages
 
-    @cached_property
+    @property
     @override
     def default_options(self) -> Mapping[str, Any]:
         """Return a mapping with the default options."""
@@ -305,20 +305,27 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
                     "deepseek", settings.get(CONF_PROVIDER_ENTRY), voice
                 ),
             }
+        provider = settings.get(CONF_PROVIDER_ENTRY)
         if self._model in REALTIME_TTS_MODELS:
             options[ATTR_PREFERRED_FORMAT] = "wav"
-            # Home Assistant hashes these options to find cached audio.
-            speech_settings = (
+        if self._model not in _LEGACY_OPENAI_TTS_MODELS:
+            # Snapshot the effective prompt in the options that Core hashes
+            # and passes to synthesis, even if the select changes in between.
+            options[CONF_PROMPT] = self._synthesis_prompt()
+            options["speech_settings_hash"] = _speech_settings_hash(
                 self._model,
-                settings.get(CONF_PROMPT),
+                provider,
                 settings.get(CONF_TTS_SPEED, RECOMMENDED_TTS_SPEED),
             )
-            if provider := settings.get(CONF_PROVIDER_ENTRY):
-                speech_settings += (provider,)
-            options["speech_settings_hash"] = _speech_settings_hash(*speech_settings)
-        elif provider := settings.get(CONF_PROVIDER_ENTRY):
+        elif provider:
             options["speech_settings_hash"] = _speech_settings_hash(self._model, provider)
         return options
+
+    def _synthesis_prompt(self) -> str:
+        """Combine the base synthesis prompt with the active voice profile."""
+        base = self.subentry.data.get(CONF_PROMPT)
+        profile = async_voice_profile_prompt(self.hass, self.entry)
+        return "\n\n".join(filter(None, (base, profile)))
 
     def _speech_client(self, provider_entry: ConfigEntry, model: str) -> AsyncOpenAI:
         """Get the selected compatible transport for OpenAI-style speech."""

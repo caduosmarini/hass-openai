@@ -80,6 +80,7 @@ from .const import (
     CONF_SHORTCUTS_ENABLED,
     CONF_TEMPERATURE_SHORTCUTS,
     CONF_VERBOSITY,
+    CONF_VOICE_PROFILES,
     DEFAULT_DECISIONS_MIN_CONFIDENCE,
     DEFAULT_DECISIONS_TRIAGE_CONFIDENCE,
     DEFAULT_ELEVENLABS_STT_MODEL,
@@ -150,6 +151,11 @@ from .relay_context import (
     estimate_text_tokens,
 )
 from .routing_choices import FALLBACK_CHOICE, TRIAGE_QUESTION, async_route_request
+from .voice_profiles import (
+    async_voice_conversation_instructions,
+    validate_voice_profiles,
+    voice_profiles,
+)
 
 _REVISION_KEY = token_bytes(32)
 _DEVICE_CONTROL = "device_control"
@@ -338,7 +344,16 @@ _PROFILE_FIELDS = {
             CONF_RELAY_TRANSCRIPTION_KEYWORDS: _OPTIONAL_TEXT,
         },
     },
-    **{kind: _MODEL_FIELDS for kind in ("ai_task_data", "ai_task_evaluate", "stt", "tts")},
+    "tts": {
+        **_MODEL_FIELDS,
+        CONF_PROMPT: _TEXT,
+        CONF_VOICE_PROFILES: _Rows(
+            {"id": _TEXT, CONF_NAME: _TEXT, CONF_PROMPT: _TEXT},
+            ("id",),
+            ("id", CONF_NAME, CONF_PROMPT),
+        ),
+    },
+    **{kind: _MODEL_FIELDS for kind in ("ai_task_data", "ai_task_evaluate", "stt")},
 }
 
 
@@ -485,11 +500,22 @@ def _async_merge_settings(
             else:
                 settings.pop(CONF_LLM_HASS_API, None)
 
-    if CONF_PROMPT in patch and (prompt := settings.get(CONF_PROMPT)):
+    if (
+        subentry.subentry_type != "tts"
+        and CONF_PROMPT in patch
+        and (prompt := settings.get(CONF_PROMPT))
+    ):
         try:
             template.Template(prompt, hass).ensure_valid()
         except TemplateError as err:
             raise ValueError("The instructions contain an invalid template.") from err
+    if CONF_VOICE_PROFILES in changed:
+        validate_voice_profiles(
+            settings[CONF_VOICE_PROFILES],
+            voice_profiles(entry, exclude_subentry_id=subentry.subentry_id)
+            if entry is not None
+            else iter(()),
+        )
     if CONF_CONVERSATION_DECISIONS in changed and (
         decisions := settings[CONF_CONVERSATION_DECISIONS]
     ).get(CONF_DECISIONS_ENABLED):
@@ -927,6 +953,8 @@ async def _async_conversation_preview(
             hass, None, llm_context=context, user_name=user.name
         )
     origin = async_origin_instructions(hass, options, device_id)
+    voice = async_voice_conversation_instructions(hass, entry)
+    origin = "\n\n".join(filter(None, (origin, voice)))
     combined_instructions = "\n\n".join(filter(None, (instructions, origin)))
     inventory = (
         async_assist_snapshot_info(
