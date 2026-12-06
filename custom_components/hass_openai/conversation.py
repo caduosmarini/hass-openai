@@ -66,7 +66,7 @@ from .instructions import (
     async_origin_area_name,
     async_origin_instructions,
 )
-from .routing_choices import RoutingResult, async_route_request
+from .routing_choices import TRIAGE_QUESTION, RoutingResult, async_route_request
 
 PARALLEL_UPDATES = 0
 _LOGGER = logging.getLogger(__name__)
@@ -430,7 +430,7 @@ class OpenAIConversationEntity(
         result = await async_route_request(
             user_input.text,
             shortcuts,
-            self._routing_evaluator(trace),
+            self._routing_evaluator(trace, triage_probability, action_probability),
             custom=routes,
             custom_evidence=evidence,
             shortcut_instructions=(
@@ -467,7 +467,7 @@ class OpenAIConversationEntity(
         trace.step("action", outcome=outcome)
 
     def _routing_evaluator(
-        self, trace: ConversationTrace | None
+        self, trace: ConversationTrace | None, triage_minimum: float, action_minimum: float
     ) -> Callable[
         [str, Mapping[str, ai_task.EvaluationQuestion]],
         Awaitable[dict[str, ai_task.EvaluationAnswer]],
@@ -475,10 +475,12 @@ class OpenAIConversationEntity(
         async def evaluate(
             text: str, questions: Mapping[str, ai_task.EvaluationQuestion]
         ) -> dict[str, ai_task.EvaluationAnswer]:
-            answers = await self._async_get_decision_answers(text, questions, skip_refusals=True)
-            if trace:
-                trace.step("decisions_call", count=len(questions), outcome="ok" if answers else "unanswered")
-            return answers
+            triage = TRIAGE_QUESTION in questions
+            return await self._async_get_decision_answers(
+                text, questions, skip_refusals=True, trace=trace,
+                call_kind="triage" if triage else "action",
+                minimum=triage_minimum if triage else action_minimum,
+            )
 
         return evaluate
 
@@ -507,12 +509,7 @@ class OpenAIConversationEntity(
             return {}
 
         questions = self._decision_questions(rows)
-        answers = await self._async_get_decision_answers(text, questions)
-        if trace and questions:
-            trace.step(
-                "prompt_questions", count=len(questions), calls=1,
-                outcome="ok" if answers else "unanswered",
-            )
+        answers = await self._async_get_decision_answers(text, questions, trace=trace)
         return _decision_values(questions, answers)
 
     def _decision_questions(
@@ -531,20 +528,28 @@ class OpenAIConversationEntity(
         questions: Mapping[str, ai_task.EvaluationQuestion],
         *,
         skip_refusals: bool = False,
+        trace: ConversationTrace | None = None,
+        call_kind: str = "prompt",
+        minimum: float | None = None,
     ) -> dict[str, ai_task.EvaluationAnswer]:
         """Run one bounded Decisions batch for the utterance."""
         if not questions:
             return {}
+        answers = {}
+        outcome = "unanswered"
         try:
             async with asyncio.timeout(_DECISIONS_TIMEOUT):
-                return await async_evaluate_questions(
+                answers = await async_evaluate_questions(
                     self.entry.runtime_data.with_options(max_retries=0),
                     RECOMMENDED_DECISION_MODEL,
                     text,
                     questions,
                     skip_refusals=skip_refusals,
                 )
+            if answers:
+                outcome = "ok"
         except (HomeAssistantError, TimeoutError) as err:
+            outcome = "timeout" if isinstance(err, TimeoutError) else "error"
             _LOGGER.warning(
                 "Decisions evaluation failed for %s (%s)",
                 self.entity_id,
@@ -552,7 +557,13 @@ class OpenAIConversationEntity(
                 if isinstance(err, TimeoutError)
                 else type(err.__cause__ or err).__name__,
             )
-            return {}
+        if trace:
+            trace_questions = (
+                {TRIAGE_QUESTION: questions[TRIAGE_QUESTION], **questions}
+                if TRIAGE_QUESTION in questions else questions
+            )
+            trace.decision_call(call_kind, outcome, trace_questions, answers, minimum)
+        return answers
 
     async def _async_shortcut(
         self,
@@ -612,7 +623,7 @@ class OpenAIConversationEntity(
         result = await async_route_request(
             user_input.text,
             shortcuts,
-            self._routing_evaluator(trace),
+            self._routing_evaluator(trace, triage_probability, action_probability),
             prompt_questions=prompt_questions if combine_questions else None,
             shortcut_instructions=await self._async_shortcut_instructions(user_input),
             shortcut_area=async_origin_area_name(self.hass, user_input.device_id),

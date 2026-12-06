@@ -1,10 +1,12 @@
 """Bounded diagnostic history for the Conversation agent."""
 
 import asyncio
+import json
 from collections.abc import Mapping
 from time import perf_counter
 from typing import Any
 
+from homeassistant.components import ai_task
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -15,6 +17,8 @@ CONF_HISTORY_LIMIT = "history_limit"
 MAX_HISTORY_LIMIT = 100
 _SAVE_DELAY = 5
 _TEXT_LIMIT = 16000
+_DECISIONS_DETAIL_LIMIT = 64 * 1024
+_DECISIONS_OPTIONS_LIMIT = 64
 _DATA_KEY = f"{DOMAIN}_conversation_history"
 
 
@@ -33,11 +37,66 @@ class ConversationTrace:
         self.request = request[:_TEXT_LIMIT]
         self.device_id = device_id
         self.steps: list[dict[str, Any]] = []
+        self._decision_detail_remaining = _DECISIONS_DETAIL_LIMIT
         self.step("received")
 
     def step(self, stage: str, **details: Any) -> None:
         self.steps.append(
             {"stage": stage, "elapsed_ms": round((perf_counter() - self._started) * 1000), **details}
+        )
+
+    def decision_call(
+        self,
+        kind: str,
+        status: str,
+        questions: Mapping[str, ai_task.EvaluationQuestion],
+        answers: Mapping[str, ai_task.EvaluationAnswer],
+        minimum: float | None,
+    ) -> None:
+        """Record a bounded summary of the actual call and its answers."""
+        details = []
+        for name, question in questions.items():
+            answer = answers.get(name)
+            row: dict[str, Any] = {
+                "name": name[:120],
+                "instructions": _excerpt(question["instructions"], 2400),
+            }
+            if question["type"] == "choice":
+                choice = answer.choice if isinstance(answer, ai_task.ChoiceAnswer) else None
+                probabilities = answer.probabilities if isinstance(answer, ai_task.ChoiceAnswer) else {}
+                criteria = question["criteria"]
+                keys = list(criteria)[:_DECISIONS_OPTIONS_LIMIT]
+                if choice in criteria and choice not in keys:
+                    keys[-1] = choice
+                row.update(
+                    choice=choice[:120] if choice is not None else None,
+                    options=[
+                        {
+                            "key": key[:120],
+                            "selected": key == choice,
+                            "description": _excerpt(criteria[key], 300),
+                            "probability": probability
+                            if (probability := probabilities.get(key)) is not None and 0 <= probability <= 1
+                            else None,
+                        }
+                        for key in keys
+                    ],
+                    omitted_options=len(criteria) - len(keys),
+                )
+            elif isinstance(answer, ai_task.NoulAnswer) and 0 <= answer.noul <= 1:
+                row["probability"] = answer.noul
+            cost = len(json.dumps(row, ensure_ascii=True))
+            if cost > self._decision_detail_remaining:
+                break
+            self._decision_detail_remaining -= cost
+            details.append(row)
+
+        self.step(
+            "decisions_call", outcome=status, count=len(questions),
+            call={
+                "kind": kind, "minimum": minimum, "questions": details,
+                "omitted_questions": len(questions) - len(details),
+            },
         )
 
     def finish(self, status: str, response: str) -> dict[str, Any]:
@@ -51,6 +110,10 @@ class ConversationTrace:
             "duration_ms": self.steps[-1]["elapsed_ms"],
             "steps": self.steps,
         }
+
+
+def _excerpt(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 class ConversationHistory:

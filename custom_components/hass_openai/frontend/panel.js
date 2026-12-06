@@ -25,6 +25,8 @@ const INHERIT = ["inherit", "Usar configuração do Echo"];
 const DRAFTS = new WeakMap();
 const HISTORY_DATE = new Intl.DateTimeFormat("pt-BR", {dateStyle: "short", timeStyle: "medium"});
 const HISTORY_PERCENT = new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 1});
+const HISTORY_TIME = new Intl.NumberFormat("pt-BR");
+const HISTORY_CALLS = {triage: "Triagem", action: "Escolha da ação", prompt: "Perguntas do prompt"};
 const HISTORY_STAGES = {
   received: "Pedido recebido",
   exact: "Atalhos por frase exata",
@@ -51,6 +53,7 @@ const HISTORY_OUTCOMES = {
   started: "Iniciado",
   completed: "Concluído",
   unanswered: "Sem resposta",
+  timeout: "Tempo limite atingido",
   error: "Falhou",
   cancelled: "Cancelado",
   ok: "Concluído",
@@ -297,18 +300,39 @@ const STYLE = `
   .footer .status { color: var(--muted); }
   .history-limit { width: min(100%, 300px); }
   .history-header { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-  .history-list > .disclosure { border-top: 1px solid var(--rule); }
-  .history-list > .disclosure > summary { padding-inline: 10px; }
+  .history-list { display: grid; gap: 8px; }
   .history-summary { min-width: 0; display: grid; gap: 2px; }
   .history-summary strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .history-details { display: grid; gap: 16px; padding: 4px 10px 18px; }
-  .history-details dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-  .history-details dt { font-weight: 600; }
-  .history-details dd { white-space: pre-wrap; }
-  .history-origin { color: var(--muted); }
-  .history-steps { display: grid; gap: 10px; margin: 0; padding-inline-start: 24px; }
-  .history-steps small { margin-inline-start: 7px; }
-  .history-steps p { margin-top: 2px; }
+  .history-list > details[open] .history-summary strong { white-space: pre-wrap; }
+  .history-details { display: grid; gap: 12px; padding: 12px; }
+  .history-answer { border: 1px solid var(--rule); border-radius: 8px; padding: 9px 12px; }
+  .history-answer dd, .history-call-instructions { white-space: pre-wrap; }
+  .history-answer dt { color: var(--muted); }
+  .history-trace { border: 1px solid var(--rule); border-radius: 8px; min-width: 0; }
+  .history-trace h3 { padding: 8px 12px; border-bottom: 1px solid var(--rule); }
+  .history-columns, .history-steps > li {
+    display: grid; grid-template-columns: 24px minmax(0, 1fr) 106px 106px;
+    column-gap: 8px; padding: 8px 12px;
+  }
+  .history-columns { color: var(--muted); font-size: 12px; text-align: end; }
+  .history-columns :first-child { grid-column: 1 / 3; text-align: start; }
+  .history-steps { list-style: none; margin: 0; padding: 0; }
+  .history-steps > li { border-top: 1px solid var(--rule); align-items: start; }
+  .history-index {
+    display: grid; place-items: center; width: 20px; height: 20px; margin-block-start: 1px;
+    border: 1px solid var(--rule); border-radius: 50%; font-size: 12px;
+  }
+  .history-time { text-align: end; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .history-time small:first-child { display: none; }
+  .history-call { grid-column: 2 / -1; margin-top: 8px; }
+  .history-call > summary { min-height: 36px; padding: 6px 10px; font-weight: 600; }
+  .history-call-body { display: grid; gap: 10px; padding: 10px; }
+  .history-question + .history-question { padding-top: 8px; border-top: 1px solid var(--rule); }
+  .history-question > * + * { margin-top: 4px; }
+  .history-options { list-style: none; margin-bottom: 0; padding: 0; }
+  .history-options li { display: flex; justify-content: space-between; gap: 10px; padding: 4px 6px; }
+  .history-options li.selected { background: color-mix(in srgb, var(--surface), var(--accent) 12%); border-radius: 5px; }
+  .history-options .history-time { flex: none; }
   .loading { border-radius: 6px; height: 22px; background: var(--rule); width: min(100%, 30ch); }
   @media (max-width: 740px) {
     .shortcut-fields .grid { grid-template-columns: 1fr; }
@@ -317,7 +341,12 @@ const STYLE = `
     .shell { padding: 14px 12px 8px; }
     .header { padding: 7px 12px; }
     .grid { grid-template-columns: 1fr; }
-    .history-details dl { grid-template-columns: 1fr; }
+    .history-columns { display: none; }
+    .history-steps > li { grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr); row-gap: 4px; }
+    .history-step-copy { grid-column: 2 / 4; }
+    .history-steps > li > .history-time { text-align: start; }
+    .history-steps > li > .history-time:nth-child(3) { grid-column: 2; }
+    .history-time small:first-child { display: block; }
     .region { padding: 15px; }
     .surface > .disclosure > summary { padding-inline: 15px; }
     .tabs { gap: 0 12px; }
@@ -1543,7 +1572,8 @@ class HassOpenAIPanel extends HTMLElement {
     const refresh = el("button", {type: "button", onclick: () => void load()}, "Atualizar");
     const load = async () => {
       const connection = this._connection;
-      const expanded = new Set([...list.querySelectorAll("details[open]")].map((item) => item.dataset.at));
+      const expanded = new Map([...list.querySelectorAll(":scope > details[open]")].map((item) =>
+        [item.dataset.at, new Set([...item.querySelectorAll("details[data-call][open]")].map((call) => call.dataset.call))]));
       refresh.disabled = true;
       list.setAttribute("aria-busy", "true");
       if (!list.childElementCount) list.append(el("p", {}, "Carregando histórico…"));
@@ -1553,7 +1583,7 @@ class HassOpenAIPanel extends HTMLElement {
         });
         if (!list.isConnected || connection !== this._connection) return;
         const items = data.interactions ?? [];
-        list.replaceChildren(...(items.length ? items.map((item) => this._historyEntry(item, expanded.has(item.at)))
+        list.replaceChildren(...(items.length ? items.map((item) => this._historyEntry(item, expanded.get(item.at)))
           : [el("p", {}, data.limit ? "Nenhuma interação registrada." : "O histórico está desativado.")]));
       } catch (error) {
         if (list.isConnected && connection === this._connection) {
@@ -1575,32 +1605,37 @@ class HassOpenAIPanel extends HTMLElement {
       list)];
   }
 
-  _historyEntry(item, open) {
+  _historyEntry(item, openCalls) {
     const date = new Date(item.at);
     const dateLabel = Number.isNaN(date.getTime()) ? item.at : HISTORY_DATE.format(date);
     const stages = item.steps ?? [];
-    const outcome = item.status === "ok"
-      ? stages.some((step) => step.stage === "llm" && step.outcome !== "skipped")
-        ? "Modelo principal" : "Resolvido sem modelo principal"
-      : HISTORY_OUTCOMES[item.status];
-    const summary = [
-      dateLabel, outcome, Number.isFinite(item.duration_ms) ? `${item.duration_ms} ms` : null,
-    ].filter(Boolean).join(" · ");
+    let outcome = HISTORY_OUTCOMES[item.status];
+    if (item.status === "ok") {
+      if (stages.some((step) => step.stage === "llm" && step.outcome !== "skipped")) outcome = "Modelo principal";
+      else if (stages.some((step) => step.stage === "exact" && step.outcome === "selected")) outcome = "Frase exata";
+      else if (stages.some((step) => step.stage === "triage" && step.outcome === "selected")) outcome = "Decisions";
+      else outcome = "Resolvido sem modelo principal";
+    }
     const origin = this._deviceChoices.find(([id]) => id === item.device_id)?.[1] ?? item.device_id;
-    const definition = (label, value) => el("div", {}, el("dt", {}, label), el("dd", {}, value));
-    return el("details", {class: "disclosure", open, "data-at": item.at},
+    const summary = [
+      dateLabel, origin, outcome, Number.isFinite(item.duration_ms) ? `${HISTORY_TIME.format(item.duration_ms)} ms` : null,
+    ].filter(Boolean).join(" · ");
+    let callNumber = 0;
+    return el("details", {class: "disclosure settings-box", open: Boolean(openCalls), "data-at": item.at},
       el("summary", {}, el("div", {class: "history-summary"},
         el("strong", {}, item.request || "Pedido sem texto"), el("small", {}, summary))),
       el("div", {class: "history-details"},
-        el("dl", {},
-          definition("Pedido", item.request || "—"),
-          definition("Resposta", item.response || "Sem resposta registrada.")),
-        origin ? el("p", {class: "history-origin"}, "Origem · ", origin) : null,
-        stages.length ? el("h3", {}, "Etapas") : null,
-        stages.length ? el("ol", {class: "history-steps"}, stages.map((step) => this._historyStep(step))) : null));
+        el("dl", {class: "history-answer"}, el("dt", {}, "Resposta"),
+          el("dd", {}, item.response || "Sem resposta registrada.")),
+        stages.length ? el("div", {class: "history-trace"}, el("h3", {}, "Etapas"),
+          el("div", {class: "history-columns", "aria-hidden": "true"},
+            el("span", {}, "Evento"), el("span", {}, "Desde a anterior"), el("span", {}, "Desde o pedido")),
+          el("ol", {class: "history-steps"}, stages.map((step, index) =>
+            this._historyStep(step, index, stages[index - 1]?.elapsed_ms,
+              step.stage === "decisions_call" ? ++callNumber : null, openCalls)))) : null));
   }
 
-  _historyStep(step) {
+  _historyStep(step, index, previous, callNumber, openCalls) {
     const probability = step.probability ?? step.group_probability;
     const detail = [
       HISTORY_OUTCOMES[step.outcome], step.group, step.name,
@@ -1611,11 +1646,44 @@ class HassOpenAIPanel extends HTMLElement {
       step.error,
     ].filter(Boolean).join(" · ");
     const tools = Array.isArray(step.tools) ? step.tools.filter((name) => typeof name === "string") : [];
+    const elapsed = step.elapsed_ms;
+    const time = (label, ms) => {
+      const value = Number.isFinite(ms) ? `${HISTORY_TIME.format(ms)} ms` : "—";
+      return el("div", {class: "history-time"}, el("small", {"aria-hidden": "true"}, label),
+        el("span", {"aria-label": `${label} · ${value}`}, value));
+    };
+    const heading = HISTORY_STAGES[step.stage] ?? step.stage;
+    const callLabel = HISTORY_CALLS[step.call?.kind];
     return el("li", {},
-      el("strong", {}, HISTORY_STAGES[step.stage] ?? step.stage),
-      Number.isFinite(step.elapsed_ms) ? el("small", {}, `+${step.elapsed_ms} ms`) : null,
-      detail ? el("p", {}, detail) : null,
-      tools.length ? el("p", {}, "Ferramentas · ", tools.join(", ")) : null);
+      el("span", {class: "history-index", "aria-hidden": "true"}, index + 1),
+      el("div", {class: "history-step-copy"}, el("strong", {}, callLabel ? `${heading} · ${callLabel}` : heading),
+        detail ? el("p", {}, detail) : null,
+        tools.length ? el("p", {}, "Ferramentas · ", tools.join(", ")) : null),
+      time("Desde a anterior", Number.isFinite(elapsed) && Number.isFinite(previous) ? elapsed - previous : null),
+      time("Desde o pedido", elapsed),
+      step.call ? this._historyDecisionCall(step.call, callNumber, openCalls?.has(String(callNumber))) : null);
+  }
+
+  _historyDecisionCall(call, number, open) {
+    const percent = (probability) => Number.isFinite(probability) ? HISTORY_PERCENT.format(probability) : "—";
+    const omission = (count, noun) => count > 0 ? el("small", {}, `${count} ${noun} fora do registro.`) : null;
+    return el("details", {class: "disclosure settings-box history-call", "data-call": number, open},
+      el("summary", {}, `Ver chamada ${number} do Decisions`),
+      el("div", {class: "history-call-body"},
+        Number.isFinite(call.minimum) ? el("p", {}, "Limite de confiança · ", percent(call.minimum)) : null,
+        (call.questions ?? []).map((question) => el("div", {class: "history-question"},
+          el("strong", {}, "Pergunta enviada",
+            question.name && !question.name.startsWith("_hass_openai_") ? ` · ${question.name}` : ""),
+          el("p", {class: "history-call-instructions"}, question.instructions),
+          Number.isFinite(question.probability) ? el("p", {}, "Probabilidade · ", percent(question.probability)) : null,
+          question.options?.length ? el("div", {}, el("strong", {}, "Opções e percentuais"),
+            el("ul", {class: "history-options"}, question.options.map(({key, description, probability, selected}) =>
+              el("li", {class: selected ? "selected" : undefined},
+                el("span", {}, description || key, selected ? el("small", {}, " · Selecionada") : null),
+                el("strong", {class: "history-time"}, percent(probability)))))) : null,
+          question.choice == null && question.probability == null ? el("p", {}, "Sem resposta registrada.") : null,
+          omission(question.omitted_options, "opções"))),
+        omission(call.omitted_questions, "perguntas")));
   }
 
   _phraseCatalogSection() {
