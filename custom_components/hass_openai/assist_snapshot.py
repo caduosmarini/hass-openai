@@ -57,6 +57,7 @@ _STATE_ATTRIBUTES = {
     "climate": (
         "current_temperature", "temperature", "temperature_unit",
         "target_temp_low", "target_temp_high", "hvac_action", "fan_mode", "preset_mode",
+        "swing_mode", "swing_horizontal_mode", "current_humidity", "humidity",
     ),
     "cover": ("current_position", "current_tilt_position"),
     "light": ("brightness", "color_temp_kelvin", "effect"),
@@ -67,7 +68,11 @@ _STATE_ATTRIBUTES = {
     "weather": ("temperature", "temperature_unit", "humidity", "wind_speed", "wind_speed_unit"),
 }
 _CAPABILITY_ATTRIBUTES = {
-    "climate": ("hvac_modes", "min_temp", "max_temp", "target_temp_step", "fan_modes", "preset_modes"),
+    "climate": (
+        "hvac_modes", "min_temp", "max_temp", "target_temp_step", "fan_modes", "preset_modes",
+        "swing_modes", "swing_horizontal_modes", "min_humidity", "max_humidity",
+        "target_humidity_step",
+    ),
     "media_player": ("source_list",),
     "input_number": _NUMBER_ATTRIBUTES,
     "number": _NUMBER_ATTRIBUTES,
@@ -108,7 +113,12 @@ _SNAPSHOT_GUIDANCE = (
     "A select's state is its selected option label. Use its option array for available "
     "modes or presets. Convert light brightness to percent using 255 as full brightness, "
     "and media volume using 1 as full volume. Cover positions are already percentages. "
-    "For climate, distinguish the measured temperature, setpoint, and hvac_action. Check live "
+    "For climate, distinguish the measured temperature, setpoint, and hvac_action. "
+    "Use the climate mode lists to select supported settings and pass the exact mode label "
+    "to the control tool. For a relative fan speed request such as 'turn the AC fan down', "
+    "use the current fan_mode and choose the next lower speed from fan_modes when the order "
+    "is clear. Mode lists need not be sorted by speed, and modes like auto or diffuse may "
+    "have no fixed speed. Check live "
     "only if relevant data is missing or ambiguous, a device changed after the snapshot, the "
     "user asks for a fresh check, or an action depends on the current state. "
     "When a tool is needed, call it without announcing that you will check, "
