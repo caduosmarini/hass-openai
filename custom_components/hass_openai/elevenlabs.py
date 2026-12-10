@@ -1,5 +1,6 @@
 """HTTP client for ElevenLabs speech recognition and synthesis."""
 
+from collections.abc import AsyncGenerator
 from urllib.parse import quote
 
 from homeassistant.core import HomeAssistant
@@ -63,16 +64,7 @@ class ElevenLabsClient:
         output_format: str = "mp3_44100_128",
     ) -> bytes:
         """Generate speech for the requested model and voice."""
-        data: dict[str, str | list[dict[str, str]]] = {"model_id": model_id}
-        if model_id == "eleven_v4":
-            path = "text-to-dialogue"
-            data["inputs"] = [{"text": text, "voice_id": voice_id}]
-        else:
-            path = f"text-to-speech/{quote(voice_id, safe='')}"
-            data["text"] = text
-        if language_code and model_id != "eleven_multilingual_v2":
-            data["language_code"] = language_code.split("-")[0].lower()
-
+        path, data = self._speech_request(text, model_id, voice_id, language_code)
         response = await self._client.post(
             f"{_API_ROOT}/{path}",
             headers=self._headers,
@@ -85,3 +77,43 @@ class ElevenLabsClient:
         if not response.content:
             raise ValueError("ElevenLabs did not return synthesized speech")
         return response.content
+
+    async def stream_speech(
+        self,
+        text: str,
+        *,
+        model_id: str,
+        voice_id: str,
+        language_code: str | None = None,
+    ) -> AsyncGenerator[bytes, None]:
+        """Yield 24 kHz PCM audio as ElevenLabs synthesizes it."""
+        path, data = self._speech_request(text, model_id, voice_id, language_code)
+        async with self._client.stream(
+            "POST",
+            f"{_API_ROOT}/{path}/stream",
+            headers=self._headers,
+            params={"output_format": "pcm_24000"},
+            json=data,
+            follow_redirects=False,
+            timeout=_AUDIO_TIMEOUT,
+        ) as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                yield chunk
+
+    @staticmethod
+    def _speech_request(
+        text: str, model_id: str, voice_id: str, language_code: str | None
+    ) -> tuple[str, dict[str, str | list[dict[str, str]]]]:
+        """Build the request shared by the batch and streaming endpoints."""
+        data: dict[str, str | list[dict[str, str]]] = {"model_id": model_id}
+        if model_id == "eleven_v4":
+            path = "text-to-dialogue"
+            data["inputs"] = [{"text": text, "voice_id": voice_id}]
+        else:
+            path = f"text-to-speech/{quote(voice_id, safe='')}"
+            data["text"] = text
+        if language_code and model_id != "eleven_multilingual_v2":
+            data["language_code"] = language_code.split("-")[0].lower()
+
+        return path, data

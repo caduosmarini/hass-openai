@@ -159,7 +159,7 @@ Selecione a voz no assistente de voz. Os modelos Realtime aceitam velocidade de 
 
 ### Reprodução por streaming no Assist
 
-Com GPT-Realtime 2.1 ou 2.1 Mini como voz, o OpenAI Personalizado entrega o áudio ao Assist em trechos durante a síntese. Em dispositivos TECHO5, a opção **Reply delivery → Streamed** reproduz o áudio conforme ele chega depois que o agente termina a resposta. Com **Early**, o Assist pode começar a voz enquanto um agente compatível ainda gera o texto. A síntese aguarda uma frase ou um parágrafo inicial e lê o restante quando estiver disponível. Respostas curtas podem sair de uma vez. [Modos do TECHO5](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#two-wake-words-two-assistants) · [Streaming no Assist](https://contributors.home-assistant.io/core/entities/tts/)
+O OpenAI Personalizado entrega áudio ao Assist em trechos durante a síntese com GPT-Realtime, OpenAI TTS, ElevenLabs e DeepSeek. Conexões compatíveis com a API da OpenAI precisam oferecer saída de áudio PCM no endpoint de síntese. Em dispositivos TECHO5, a opção **Reply delivery → Streamed** reproduz o áudio conforme ele chega depois que o agente termina de gerar o texto. Com **Early**, o Assist pode começar a falar enquanto um agente compatível ainda escreve a resposta. A síntese aguarda uma frase ou um parágrafo inicial e lê o restante quando estiver disponível. Respostas curtas podem sair de uma vez. [Modos do TECHO5](https://github.com/HuskerMinion/techo5/blob/main/docs/setup.md#two-wake-words-two-assistants) · [Streaming no Assist](https://contributors.home-assistant.io/core/entities/tts/)
 
 ### Prompt do Realtime do Echo no Home Assistant
 

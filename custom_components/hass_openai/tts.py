@@ -1,7 +1,8 @@
 """Text-to-speech support for OpenAI and ElevenLabs."""
 
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
+from functools import partial
 import hashlib
 import re
 from typing import TYPE_CHECKING, Any, Literal, override
@@ -60,6 +61,8 @@ if TYPE_CHECKING:
 
 
 PARALLEL_UPDATES = 0
+
+OpenAISpeechFormat = Literal["mp3", "opus", "aac", "flac", "wav", "pcm"]
 
 # https://developers.openai.com/api/docs/guides/text-to-speech#voice-options
 _LEGACY_OPENAI_TTS_MODELS = {"tts-1", "tts-1-hd"}
@@ -341,13 +344,6 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
         return provider_entry.runtime_data
 
     @override
-    def async_supports_streaming_input(self) -> bool:
-        """Enable Assist's streaming input and output for Realtime models."""
-        return self._model in REALTIME_TTS_MODELS and not uses_deepseek_audio(
-            self.hass, self.entry, self.subentry.data
-        )
-
-    @override
     async def async_stream_tts_audio(
         self, request: TTSAudioRequest
     ) -> TTSAudioResponse:
@@ -357,33 +353,33 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
         provider = resolve_provider_entry(
             self.hass, self.entry, self.subentry.data, "model"
         )
-        client = self._speech_client(provider, model)
-        voice, speed, instructions = self._realtime_reading_options(options)
+        if is_deepseek(provider):
+            deepseek = DeepSeekAudioClient(self.hass, provider)
+            speech = partial(deepseek.stream_speech, voice=self._deepseek_voice(options))
+        else:
+            client = self._speech_client(provider, model)
+            if model in REALTIME_TTS_MODELS:
+                voice, speed, instructions = self._realtime_reading_options(options)
+                speech = partial(
+                    async_stream_realtime,
+                    client,
+                    model=model,
+                    voice=voice,
+                    instructions=instructions,
+                    speed=speed,
+                )
+            else:
+                speech = partial(
+                    self._stream_openai_speech, client, model, options, "pcm"
+                )
+        return TTSAudioResponse("wav", _async_stream_wav(request.message_gen, speech))
 
-        async def stream_wav() -> AsyncGenerator[bytes, None]:
-            header_sent = False
-            async with aclosing(_async_reading_passages(request.message_gen)) as passages:
-                async for passage in passages:
-                    async with aclosing(
-                        async_stream_realtime(
-                            client,
-                            model=model,
-                            voice=voice,
-                            text=passage,
-                            instructions=instructions,
-                            speed=speed,
-                        )
-                    ) as audio:
-                        async for chunk in audio:
-                            if not header_sent:
-                                yield STREAMING_WAV_HEADER + chunk
-                                header_sent = True
-                            else:
-                                yield chunk
-            if not header_sent:
-                raise HomeAssistantError("No text to read with OpenAI Realtime")
-
-        return TTSAudioResponse("wav", stream_wav())
+    def _deepseek_voice(self, options: Mapping[str, Any]) -> str:
+        """Resolve the selected DeepSeek voice or use the entity default."""
+        voice = options.get(ATTR_VOICE)
+        if voice in DEEPSEEK_TTS_VOICES:
+            return voice
+        return _configured_deepseek_voice(self._model)
 
     def _realtime_reading_options(
         self, options: Mapping[str, Any]
@@ -415,11 +411,8 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
             self.hass, self.entry, self.subentry.data, "model"
         )
         if is_deepseek(provider):
-            voice = options.get(ATTR_VOICE)
-            if voice not in DEEPSEEK_TTS_VOICES:
-                voice = _configured_deepseek_voice(self._model)
             return "wav", await DeepSeekAudioClient(self.hass, provider).synthesize(
-                message, voice
+                message, self._deepseek_voice(options)
             )
 
         options = {**self.subentry.data, **options}
@@ -436,6 +429,34 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
                 speed=speed,
             )
 
+        response_format = options[ATTR_PREFERRED_FORMAT]
+        if response_format in ("ogg", "oga"):
+            codec: OpenAISpeechFormat = "opus"
+        elif response_format == "raw":
+            response_format = codec = "pcm"
+        elif response_format not in self._supported_formats:
+            response_format = self.default_options[ATTR_PREFERRED_FORMAT]
+            codec = response_format
+        else:
+            codec = response_format
+
+        response_data = bytearray()
+        async with aclosing(
+            self._stream_openai_speech(client, model, options, codec, message)
+        ) as audio:
+            async for chunk in audio:
+                response_data.extend(chunk)
+        return response_format, bytes(response_data)
+
+    async def _stream_openai_speech(
+        self,
+        client: AsyncOpenAI,
+        model: str,
+        options: Mapping[str, Any],
+        codec: OpenAISpeechFormat,
+        text: str,
+    ) -> AsyncGenerator[bytes, None]:
+        """Yield audio from the OpenAI speech endpoint as it arrives."""
         legacy_model = model in _LEGACY_OPENAI_TTS_MODELS
         voice = options[ATTR_VOICE]
         prompt = options.get(CONF_PROMPT)
@@ -446,34 +467,44 @@ class OpenAITTSEntity(TextToSpeechEntity, OpenAIBaseLLMEntity):
         ):
             # A pipeline can still store a voice selected with a previous model.
             voice = self._legacy_supported_voices[0].voice_id
-
-        response_format = options[ATTR_PREFERRED_FORMAT]
-        if response_format in ("ogg", "oga"):
-            codec: Literal["mp3", "opus", "aac", "flac", "wav", "pcm"] = "opus"
-        elif response_format == "raw":
-            response_format = codec = "pcm"
-        elif response_format not in self._supported_formats:
-            response_format = self.default_options[ATTR_PREFERRED_FORMAT]
-            codec = response_format
-        else:
-            codec = response_format
-
         try:
             async with client.audio.speech.with_streaming_response.create(
                 model=model,
                 voice=voice,
-                input=message,
+                input=text,
                 instructions=str(prompt) if prompt and not legacy_model else omit,
                 speed=options.get(CONF_TTS_SPEED, RECOMMENDED_TTS_SPEED),
                 response_format=codec,
             ) as response:
-                response_data = bytearray()
                 async for chunk in response.iter_bytes():
-                    response_data.extend(chunk)
+                    yield chunk
         except OpenAIError as exc:
             raise HomeAssistantError(exc) from exc
 
-        return response_format, bytes(response_data)
+
+async def _async_stream_wav(
+    message: AsyncGenerator[str],
+    speech: Callable[[str], AsyncGenerator[bytes, None]],
+) -> AsyncGenerator[bytes, None]:
+    """Combine 24 kHz mono PCM passages into one continuous WAV stream."""
+    header_sent = False
+    async with aclosing(_async_reading_passages(message)) as passages:
+        async for passage in passages:
+            size = 0
+            async with aclosing(speech(passage)) as audio:
+                async for chunk in audio:
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if not header_sent:
+                        header_sent = True
+                        yield STREAMING_WAV_HEADER + chunk
+                    else:
+                        yield chunk
+            if not size or size % 2:
+                raise HomeAssistantError("Speech provider returned incomplete PCM audio")
+    if not header_sent:
+        raise HomeAssistantError("No text to synthesize")
 
 
 async def _async_reading_passages(
@@ -557,18 +588,54 @@ class ElevenLabsTTSEntity(TextToSpeechEntity):
         """Return the voice configured for this entity."""
         return [Voice(self._voice_id, self._voice_id)] if self._voice_id else []
 
+    def _speech_target(
+        self, options: Mapping[str, Any]
+    ) -> tuple[ElevenLabsClient, str]:
+        """Resolve the selected connection and voice for this request."""
+        if not (key := self._elevenlabs_key()):
+            raise HomeAssistantError("Configure the ElevenLabs API key before using TTS")
+        if not (voice_id := options.get(ATTR_VOICE) or self._voice_id):
+            raise HomeAssistantError("Configure an ElevenLabs voice before using TTS")
+        return ElevenLabsClient(self._hass, key), voice_id
+
+    @override
+    async def async_stream_tts_audio(
+        self, request: TTSAudioRequest
+    ) -> TTSAudioResponse:
+        """Stream ElevenLabs speech as the Assist receives it."""
+        client, voice_id = self._speech_target(request.options)
+
+        async def stream_speech(text: str) -> AsyncGenerator[bytes, None]:
+            try:
+                async with aclosing(
+                    client.stream_speech(
+                        text,
+                        model_id=self._model,
+                        voice_id=voice_id,
+                        language_code=request.language,
+                    )
+                ) as audio:
+                    async for chunk in audio:
+                        yield chunk
+            except httpx.HTTPStatusError as exc:
+                raise HomeAssistantError(
+                    f"ElevenLabs speech synthesis failed (HTTP {exc.response.status_code})"
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise HomeAssistantError("Could not generate speech with ElevenLabs") from exc
+
+        return TTSAudioResponse(
+            "wav", _async_stream_wav(request.message_gen, stream_speech)
+        )
+
     @override
     async def async_get_tts_audio(
         self, message: str, language: str, options: dict[str, Any]
     ) -> TtsAudioType:
         """Generate MP3 audio using the ElevenLabs model and voice."""
-        if not (key := self._elevenlabs_key()):
-            raise HomeAssistantError("Configure the ElevenLabs API key before using TTS")
-        if not (voice_id := options.get(ATTR_VOICE) or self._voice_id):
-            raise HomeAssistantError("Configure an ElevenLabs voice before using TTS")
-
+        client, voice_id = self._speech_target(options)
         try:
-            audio = await ElevenLabsClient(self._hass, key).synthesize(
+            audio = await client.synthesize(
                 message,
                 model_id=self._model,
                 voice_id=voice_id,

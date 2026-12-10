@@ -1,6 +1,6 @@
 """Native DeepSeek speech APIs."""
 
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
 from typing import Any
 
 import httpx
@@ -70,26 +70,38 @@ class DeepSeekAudioClient:
 
     async def synthesize(self, text: str, voice: str) -> bytes:
         """Synthesize complete text as a WAV file."""
+        audio = b"".join([chunk async for chunk in self._stream_speech(text, voice, "wav")])
+        if len(audio) <= 44 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+            raise HomeAssistantError("DeepSeek did not return WAV audio")
+        return audio
+
+    def stream_speech(self, text: str, voice: str) -> AsyncGenerator[bytes, None]:
+        """Yield 24 kHz PCM audio as DeepSeek synthesizes it."""
+        return self._stream_speech(text, voice, "pcm")
+
+    async def _stream_speech(
+        self, text: str, voice: str, audio_format: str
+    ) -> AsyncGenerator[bytes, None]:
+        """Request speech using the same endpoint for both output formats."""
         if voice not in DEEPSEEK_TTS_VOICES:
             raise HomeAssistantError("Select the DeepSeek voice Stella or Tide")
         if not text.strip():
             raise HomeAssistantError("DeepSeek requires text to synthesize")
         try:
-            response = await self._client.post(
+            async with self._client.stream(
+                "POST",
                 f"{_API_ROOT}/tts",
                 headers=self._headers,
-                json={"text": text, "voice_id": voice, "format": "wav"},
+                json={"text": text, "voice_id": voice, "format": audio_format},
                 follow_redirects=False,
                 timeout=_AUDIO_TIMEOUT,
-            )
-            response.raise_for_status()
+            ) as response:
+                response.raise_for_status()
+                async for chunk in response.aiter_bytes():
+                    yield chunk
         except httpx.HTTPStatusError as err:
             raise HomeAssistantError(
                 f"DeepSeek speech synthesis failed (HTTP {err.response.status_code})"
             ) from err
         except httpx.HTTPError as err:
             raise HomeAssistantError("DeepSeek could not generate speech") from err
-        audio = response.content
-        if len(audio) <= 44 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
-            raise HomeAssistantError("DeepSeek did not return WAV audio")
-        return audio
