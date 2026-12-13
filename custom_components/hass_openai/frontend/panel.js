@@ -8,6 +8,7 @@ const TABS = [
   ["models", "Modelos e provedores"],
   ["voice", "Perfis de voz"],
   ["shortcuts", "Atalhos"],
+  ["permissions", "Permissões"],
   ["prompts", "Prompts"],
   ["inventory", "Inventário e tokens"],
   ["history", "Histórico"],
@@ -705,18 +706,19 @@ function pick(label, value, choices, change, placeholder = "Selecione") {
 
 let deviceSearchId = 0;
 
-function deviceSearch(value, choices, change, {placeholder, clearLabel, allowEmpty = true}) {
+function deviceSearch(value, choices, change,
+  {placeholder, clearLabel, allowEmpty = true, entitySearch = false}) {
   const id = "device-options-" + ++deviceSearchId;
   const input = el("input", {
     id: id + "-input", type: "text", role: "combobox", placeholder, autocomplete: "off",
     "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": id,
   });
   const list = el("div", {class: "device-options", hidden: true});
-  const options = el("div", {id, role: "listbox", "aria-label": "Dispositivos"});
+  const options = el("div", {id, role: "listbox", "aria-label": entitySearch ? "Entidades" : "Dispositivos"});
   const empty = el("div", {class: "device-no-results", role: "status", hidden: true},
-    "Nenhum dispositivo encontrado.");
+    entitySearch ? "Nenhuma entidade encontrada." : "Nenhum dispositivo encontrado.");
   const hint = el("div", {class: "device-no-results", hidden: true},
-    "Dispositivos de voz sugeridos. Digite para buscar em todos.");
+    entitySearch ? "Digite para filtrar mais entidades." : "Dispositivos de voz sugeridos. Digite para buscar em todos.");
   list.append(hint, options, empty);
   const control = el("div", {class: "device-search"}, input, list);
   const clearing = ["", clearLabel];
@@ -772,6 +774,10 @@ function deviceSearch(value, choices, change, {placeholder, clearLabel, allowEmp
       matches = preferred ? choices.filter(([key, , voice]) => voice || key === selected) : [...choices];
     }
     hint.hidden = !preferred || matches.length === choices.length;
+    if (entitySearch && matches.length > 75) {
+      matches = matches.slice(0, 75);
+      hint.hidden = false;
+    }
     if (!query && allowEmpty && selected) matches.unshift(clearing);
     options.replaceChildren(...matches.map(([, label], index) =>
       el("div", {id: id + "-" + index, class: "device-option", role: "option",
@@ -861,7 +867,8 @@ function pickMany(label, values, choices, change, search = false) {
       change(next);
       render(next);
       group.querySelector("select, input")?.focus();
-    }, search ? {placeholder: "Pesquisar dispositivo…", allowEmpty: false} : {placeholder: "Adicionar"});
+    }, search ? {placeholder: search === "entity" ? "Pesquisar entidade…" : "Pesquisar dispositivo…",
+      allowEmpty: false, entitySearch: search === "entity"} : {placeholder: "Adicionar"});
     group.replaceChildren(search ? deviceField(label, control) : field(label, control), deck);
   };
   render(values ?? []);
@@ -998,7 +1005,7 @@ class HassOpenAIPanel extends HTMLElement {
   _eligibleForTab(profile, tab) {
     if (tab === "models") return true;
     if (tab === "voice") return profile.type === "tts";
-    if (["shortcuts", "history"].includes(tab)) return profile.type === "conversation";
+    if (["shortcuts", "permissions", "history"].includes(tab)) return profile.type === "conversation";
     if (tab === "relay") return profile.type === "realtime_relay";
     return ["conversation", "realtime_relay"].includes(profile.type);
   }
@@ -1052,6 +1059,7 @@ class HassOpenAIPanel extends HTMLElement {
         this._selectProfile(this._profiles.find((item) => item.id === id)))));
     const tabs = TABS.filter(([key]) => {
       if (key === "voice") return this._profiles.some((item) => item.type === "tts");
+      if (key === "permissions") return this._eligibleForTab(profile, key);
       if (["conversation", "realtime_relay"].includes(profile.type)) {
         return key !== "history" || profile.type === "conversation";
       }
@@ -1086,6 +1094,7 @@ class HassOpenAIPanel extends HTMLElement {
     if (this._tab === "models") return this._models();
     if (this._tab === "voice") return this._voiceSettings();
     if (this._tab === "shortcuts") return this._shortcuts();
+    if (this._tab === "permissions") return this._controlPolicy();
     if (this._tab === "prompts") return this._prompts();
     if (this._tab === "inventory") return this._inventory();
     if (this._tab === "history") return this._history();
@@ -1282,7 +1291,9 @@ class HassOpenAIPanel extends HTMLElement {
   _update(key, value) {
     this._draft.fields[key] = value;
     this._invalidatePreview();
-    if (["conversation_shortcuts", "conversation_routes", "device_control"].includes(key)) this._invalidatePhraseCatalog?.();
+    if (["conversation_shortcuts", "conversation_routes", "device_control", "origin_control_policy"].includes(key)) {
+      this._invalidatePhraseCatalog?.();
+    }
     this._renderFooter();
   }
 
@@ -1446,6 +1457,38 @@ class HassOpenAIPanel extends HTMLElement {
       pickMany("Cômodos de origem", row.source_areas, this._areaChoices, (value) => change("source_areas", value)),
       pickMany("Dispositivos de origem", row.source_devices, this._deviceChoices, (value) => change("source_devices", value), true),
     ];
+  }
+
+  _controlPolicy() {
+    const key = "origin_control_policy";
+    const modes = [["allow", "Permitir só estes destinos"], ["deny", "Bloquear estes destinos"]];
+    const devices = this._deviceChoices.map(([id, label]) => [id, label]);
+    const entities = namedChoices(Object.values(this._hass.states ?? {}).map((state) => ({
+      id: state.entity_id,
+      name: state.attributes.friendly_name ?? state.entity_id,
+    })));
+    const rows = this._rows(key, "rules", {
+      title: "Nova regra",
+      fields: {name: "", mode: "allow", source_areas: [], source_devices: [], entities: [], devices: [], areas: []},
+      describe: (row) => [modes.find(([id]) => id === row.mode)?.[1], this._originNames(row) || "Escolha a origem"].join(" · "),
+      removeLabel: "Remover regra",
+    }, (row, change) => el("div", {class: "row"},
+      el("div", {class: "grid"}, editText("Nome da regra", row.name, (value) => change("name", value)),
+        field("Modo", selectControl(row.mode, modes, (value) => change("mode", value)))),
+      el("div", {class: "grid"}, ...this._shortcutOriginFields(row, change)),
+      pickMany("Cômodos de destino", row.areas, this._areaChoices, (value) => change("areas", value)),
+      pickMany("Dispositivos de destino", row.devices, devices, (value) => change("devices", value), true),
+      pickMany("Entidades de destino", row.entities, entities, (value) => change("entities", value), "entity")),
+    "Adicionar regra");
+    return [region("Controle por origem",
+      "Escolha de onde pode vir cada pedido e quais destinos o agente pode controlar.",
+      toggle("Ativar restrições", this._draft.fields[key]?.enabled ?? false,
+        (value) => this._update(key, {...this._draft.fields[key], enabled: value})),
+      el("p", {}, "O destino deve constar em todas as regras de permissão aplicáveis. Qualquer bloqueio prevalece. Uma permissão sem destinos bloqueia o controle."),
+      el("p", {}, "Scripts, cenas e outros controles indiretos ficam indisponíveis para origens restritas."),
+      el("p", {}, "Associe este perfil a todas as palavras de ativação do satélite e desative a preferência por comandos locais no assistente de voz."),
+      el("p", {}, "Automações nativas acionadas por frase rodam antes deste agente. Restrinja essas automações pela origem ou desative-as para isolar o controle."),
+      rows), this._previewSection(true)];
   }
 
   _originNames(row) {
@@ -1957,11 +2000,11 @@ class HassOpenAIPanel extends HTMLElement {
           device_id: device, settings: this._patch(),
         });
         if (request !== serial || !result.isConnected) return;
-        result.replaceChildren(...(rows.catalog.length ? rows.catalog.map(({name, entity_id, sentences, example, available_now}) =>
+        result.replaceChildren(...(rows.catalog.length ? rows.catalog.map(({name, entity_id, sentences, example, available_now, blocked_by_origin_policy}) =>
           el("details", {class: "disclosure row-disclosure settings-box"},
             el("summary", {}, el("div", {}, el("h3", {}, name),
               el("small", {}, [entity_id, sentences.length === 1 ? "1 frase" : sentences.length ? `${sentences.length} frases` : "Exemplo",
-                available_now === false ? "Indisponível agora" : null].filter(Boolean).join(" · ")))),
+                blocked_by_origin_policy ? "Bloqueado pelas permissões da origem" : available_now === false ? "Indisponível agora" : null].filter(Boolean).join(" · ")))),
             el("div", {class: "row"}, example ? el("p", {}, example) : null,
               sentences.length ? el("ul", {}, sentences.map((sentence) => el("li", {}, sentence))) : null)))
           : [el("p", {}, "Nenhuma frase exata se aplica a esse dispositivo.")]));
@@ -2033,9 +2076,10 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   _previewMatches(response) {
+    const blocked = (item) => item?.blocked_by_origin_policy ? " · Bloqueado pelas permissões da origem" : "";
     const matches = (title, routes) => el("div", {}, el("h3", {}, title), routes.length
       ? el("ul", {}, routes.map((item) => el("li", {},
-        item.name, item.entity_id ? " · " + item.entity_id : "", item.option ? " → " + item.option : "")))
+        item.name, item.entity_id ? " · " + item.entity_id : "", item.option ? " → " + item.option : "", blocked(item))))
       : el("p", {}, "Nenhum."));
     const exact = [...(response.exact_shortcuts ?? [])];
     if (response.local_time_match) exact.unshift({name: "Hora local"});
@@ -2043,6 +2087,7 @@ class HassOpenAIPanel extends HTMLElement {
     const decision = response.decisions;
     const outcome = {
       selected: "Opção que seria aplicada",
+      blocked: "A ação seria bloqueada pelas permissões da origem.",
       fallback: "Seguiria para a conversa normal.",
       no_options: "Nenhuma opção do Decisions se aplica à origem escolhida.",
       unavailable: decision?.error ?? "A conexão do Decisions está indisponível.",
@@ -2072,13 +2117,15 @@ class HassOpenAIPanel extends HTMLElement {
                 " · ", option.label ?? option.description)))) : null);
         }));
     });
-    return el("div", {}, matches("Frases exatas", exact),
+    return el("div", {},
+      response.origin_control_policy_active ? el("p", {}, "As permissões de controle se aplicam a esta origem.") : null,
+      matches("Frases exatas", exact),
       response.exact_decision_fallback ? el("p", {}, exact.length > 1
         ? "Mais de uma opção corresponde à frase. O pedido seguiria para a conversa normal."
         : "A opção encaminharia o pedido à conversa normal, sem consultar o Decisions.") : null,
       response.origin_without_area ? el("p", {},
         "O dispositivo de origem está sem cômodo no Home Assistant. Atalhos restritos a um cômodo só entram se também estiverem vinculados a esse dispositivo.") : null,
-      matches("Atalhos disponíveis para essa origem", response.eligible_shortcuts ?? []),
+      matches("Atalhos para essa origem", response.eligible_shortcuts ?? []),
       decision ? el("div", {}, el("h3", {}, "Decisions"),
         decision.estimated_confidence ? el("p", {}, "Percentuais estimados pelo DeepSeek.") : null,
         decision.calls ? el("p", {}, decision.calls === 1 ? "1 chamada" : `${decision.calls} chamadas`) : null,
@@ -2089,7 +2136,7 @@ class HassOpenAIPanel extends HTMLElement {
         calls,
         el("p", {}, outcome ?? ""),
         decision.selection ? el("p", {}, decision.selection.name,
-          probability ? ` · ${probability}` : "") : null) : null);
+          probability ? ` · ${probability}` : "", blocked(decision.selection)) : null) : null);
   }
 
   _previewTokens(data) {

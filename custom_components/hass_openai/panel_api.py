@@ -32,7 +32,14 @@ from homeassistant.const import (
     CONF_OPTIONS,
     CONF_PROMPT,
 )
-from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResponse, callback
+from homeassistant.core import (
+    Context,
+    HomeAssistant,
+    ServiceCall,
+    SupportsResponse,
+    callback,
+    valid_entity_id,
+)
 from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
@@ -57,6 +64,7 @@ from .const import (
     CONF_DEVICE_INSTRUCTIONS,
     CONF_ELEVENLABS_API_KEY,
     CONF_MUSIC_STOP_SHORTCUTS,
+    CONF_ORIGIN_CONTROL_POLICY,
     CONF_ORIGIN_RULES,
     CONF_ORIGIN_TARGET,
     CONF_ORIGIN_TEXT,
@@ -136,6 +144,7 @@ from .instructions import (
     async_origin_area_name,
     async_origin_instructions,
 )
+from .control_policy import OriginControlPolicy
 from .providers import (
     default_decision_model,
     is_deepseek,
@@ -233,6 +242,22 @@ _ORIGIN = {
         (CONF_ORIGIN_TARGET, CONF_ORIGIN_TEXT),
     )
 }
+_CONTROL_POLICY = {
+    "enabled": _BOOL,
+    CONF_ORIGIN_RULES: _Rows(
+        {
+            CONF_NAME: _TEXT,
+            "mode": probatio.Schema(probatio.In(("allow", "deny"))),
+            CONF_SHORTCUT_SOURCE_AREAS: _IDS,
+            CONF_SHORTCUT_SOURCE_DEVICES: _IDS,
+            "entities": _IDS,
+            "devices": _IDS,
+            "areas": _IDS,
+        },
+        (CONF_NAME,),
+        (CONF_NAME, "mode"),
+    ),
+}
 _COMMON_FIELDS = {
     CONF_PROMPT: _TEXT,
     CONF_PRELOAD_ASSIST_ENTITIES: _BOOL,
@@ -274,6 +299,7 @@ _PROFILE_FIELDS = {
         CONF_DECISIONS_MIN_CONFIDENCE: _decisions_min_confidence,
         CONF_DECISIONS_TRIAGE_CONFIDENCE: _decisions_min_confidence,
         _DEVICE_CONTROL: _BOOL,
+        CONF_ORIGIN_CONTROL_POLICY: _CONTROL_POLICY,
         CONF_CONVERSATION_DECISIONS: {
             CONF_DECISIONS_ENABLED: _BOOL,
             CONF_DECISION_QUESTIONS: _Rows(
@@ -441,6 +467,45 @@ def _llm_apis(settings: Mapping[str, Any]) -> list[str]:
     return [apis] if isinstance(apis, str) else list(apis or ())
 
 
+def _validate_origin_control_policy(
+    hass: HomeAssistant, policy: Mapping[str, Any]
+) -> None:
+    """Reject mistyped selectors before activating a control rule."""
+    names: set[str] = set()
+    areas = ar.async_get(hass)
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    for rule in policy.get(CONF_ORIGIN_RULES, ()):
+        name = rule[CONF_NAME].strip()
+        if name.casefold() in names:
+            raise ValueError("Escolha um nome diferente para cada regra de controle.")
+        names.add(name.casefold())
+        source_areas = rule.get(CONF_SHORTCUT_SOURCE_AREAS, ())
+        source_devices = rule.get(CONF_SHORTCUT_SOURCE_DEVICES, ())
+        if not (source_areas or source_devices):
+            raise ValueError(f"Selecione um cômodo ou dispositivo de origem em {name}.")
+        target_entities = rule.get("entities", ())
+        target_areas = rule.get("areas", ())
+        target_devices = rule.get("devices", ())
+        if rule["mode"] == "deny" and not (
+            target_entities or target_areas or target_devices
+        ):
+            raise ValueError(f"Selecione o que deve ser bloqueado em {name}.")
+        if any(not valid_entity_id(item) for item in target_entities):
+            raise ValueError(f"Há um ID de entidade inválido em {name}.")
+        if not policy.get("enabled"):
+            continue
+        for area_id in chain(source_areas, target_areas):
+            if areas.async_get_area(area_id) is None:
+                raise ValueError(f"O cômodo {area_id} da regra {name} não existe.")
+        for device_id in chain(source_devices, target_devices):
+            if devices.async_get(device_id) is None:
+                raise ValueError(f"O dispositivo {device_id} da regra {name} não existe.")
+        for entity_id in target_entities:
+            if not (entities.async_get(entity_id) or hass.states.get(entity_id)):
+                raise ValueError(f"A entidade {entity_id} da regra {name} não existe.")
+
+
 def _validate_provider_settings(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -529,6 +594,8 @@ def _async_merge_settings(
         routes := settings[CONF_CONVERSATION_ROUTES]
     ).get(CONF_DECISIONS_ENABLED):
         decision_route_questions(routes)
+    if CONF_ORIGIN_CONTROL_POLICY in changed:
+        _validate_origin_control_policy(hass, settings[CONF_ORIGIN_CONTROL_POLICY])
     if entry is not None:
         _validate_provider_settings(hass, entry, subentry, settings, changed)
     return settings
@@ -601,6 +668,9 @@ def _serialize_subentry(entry: ConfigEntry, subentry: ConfigSubentry) -> dict[st
         )
     elif subentry_type == conversation.DOMAIN:
         settings[_DEVICE_CONTROL] = llm.LLM_API_ASSIST in _llm_apis(subentry.data)
+        settings.setdefault(
+            CONF_ORIGIN_CONTROL_POLICY, {"enabled": False, CONF_ORIGIN_RULES: []}
+        )
         settings.setdefault(CONF_DECISIONS_MIN_CONFIDENCE, DEFAULT_DECISIONS_MIN_CONFIDENCE)
         settings.setdefault(CONF_DECISIONS_TRIAGE_CONFIDENCE, DEFAULT_DECISIONS_TRIAGE_CONFIDENCE)
         result["default_decisions_model"] = RECOMMENDED_DECISION_MODEL
@@ -821,6 +891,7 @@ async def _async_classify_preview(
     instructions: str,
     origin: str,
     inventory: str,
+    control_policy: OriginControlPolicy | None = None,
 ) -> dict[str, Any]:
     settings = options.get(CONF_CONVERSATION_ROUTES, {})
     routes = async_eligible_decision_questions(hass, settings, device_id, _llm_apis(options))
@@ -901,6 +972,15 @@ async def _async_classify_preview(
     elif isinstance(route, ConversationShortcut):
         selection = _shortcut_display(route)
         status = "selected"
+    if control_policy is not None and selection is not None and (
+        selection["kind"] == "script"
+        or (
+            selection["kind"] in {"music", "scene"}
+            and not control_policy.allows_direct(hass, selection["entity_id"])
+        )
+    ):
+        selection["blocked_by_origin_policy"] = True
+        status = "blocked"
     return {
         "status": status,
         "selection": selection,
@@ -965,13 +1045,31 @@ async def _async_conversation_preview(
     voice = async_voice_conversation_instructions(hass, entry)
     origin = "\n\n".join(filter(None, (origin, voice)))
     combined_instructions = "\n\n".join(filter(None, (instructions, origin)))
+    control_policy = OriginControlPolicy.for_origin(hass, options, device_id)
+
+    def describe(route: ConversationShortcut | DecisionRoute) -> dict[str, Any]:
+        item = (
+            _shortcut_display(route)
+            if isinstance(route, ConversationShortcut)
+            else {"name": route.name, "kind": route.action, "entity_id": route.entity_id}
+        )
+        if control_policy is not None and (
+            item["kind"] == "script"
+            or (
+                item["kind"] in {"music", "scene"}
+                and not control_policy.allows_direct(hass, item["entity_id"])
+            )
+        ):
+            item["blocked_by_origin_policy"] = True
+        return item
+
     inventory = (
         async_assist_snapshot_info(
             hass,
             for_conversation=True,
             can_read=partial(user.permissions.check_entity, key=POLICY_READ),
         )
-        if options.get(CONF_PRELOAD_ASSIST_ENTITIES)
+        if options.get(CONF_PRELOAD_ASSIST_ENTITIES) and control_policy is None
         else AssistSnapshot()
     )
     shortcuts = options.get(CONF_CONVERSATION_SHORTCUTS, {})
@@ -997,17 +1095,18 @@ async def _async_conversation_preview(
     result = {
         "instruction_tokens": estimate_text_tokens(combined_instructions),
         "assist_tokens": estimate_text_tokens(inventory.text),
-        "eligible_shortcuts": [_shortcut_display(route) for route in classifiable],
+        "eligible_shortcuts": [describe(route) for route in classifiable],
         "exact_shortcuts": [
-            *(_shortcut_display(route) for route in matches),
-            *({"name": route.name, "kind": route.action, "entity_id": route.entity_id}
-              for route in decision_matches),
+            *(describe(route) for route in matches),
+            *(describe(route) for route in decision_matches),
         ],
         "exact_decision_fallback": len(decision_matches) > 1 or any(
             route.action == "llm" for route in decision_matches
         ),
         "local_time_match": local_time_match,
     }
+    if control_policy is not None:
+        result["origin_control_policy_active"] = True
     if device_id and async_origin_area_id(hass, device_id) is None:
         result["origin_without_area"] = True
     if inventory.limit is not None:
@@ -1015,9 +1114,12 @@ async def _async_conversation_preview(
     if music_shortcut is not None:
         action, player = music_shortcut
         result["local_music_shortcut"] = {"name": action.label, "entity_id": player.entity_id}
+        if control_policy is not None and not control_policy.allows_direct(hass, player.entity_id):
+            result["local_music_shortcut"]["blocked_by_origin_policy"] = True
     elif text and text.strip() and not matches and not local_time_match and not decision_matches:
         result["decisions"] = await _async_classify_preview(
-            hass, entry, options, classifiable, device_id, text, instructions, origin, inventory.text
+            hass, entry, options, classifiable, device_id, text, instructions, origin,
+            inventory.text, control_policy,
         )
     return result
 

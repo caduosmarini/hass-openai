@@ -41,6 +41,7 @@ from .conversation_history import (
     async_conversation_history,
     history_limit,
 )
+from .control_policy import OriginControlPolicy, ScopedControlAPI
 from .conversation_shortcuts import (
     ConversationShortcut,
     async_classifiable_shortcuts,
@@ -197,6 +198,8 @@ class OpenAIConversationEntity(
     ) -> conversation.ConversationResult:
         options = self.subentry.data
         llm_context = user_input.as_llm_context(DOMAIN)
+        llm_apis = options.get(CONF_LLM_HASS_API)
+        control_policy = OriginControlPolicy.for_origin(self.hass, options, user_input.device_id)
         decision_options = options.get(CONF_CONVERSATION_DECISIONS, {})
         evaluate = decision_options.get(CONF_DECISIONS_ENABLED, False)
         question_rows = decision_options.get(CONF_DECISION_QUESTIONS, [])
@@ -228,6 +231,7 @@ class OpenAIConversationEntity(
                 options.get(CONF_LLM_HASS_API),
                 local_only=bool(routes),
                 trace=trace,
+                control_policy=control_policy,
             )
             if isinstance(response, ActionFailure):
                 failure = response
@@ -243,7 +247,9 @@ class OpenAIConversationEntity(
                 route = matches[0]
                 if trace:
                     trace.step("exact", name=route.name, outcome="selected")
-                response = await async_execute_decision_route(self.hass, user_input, route)
+                response = await async_execute_decision_route(
+                    self.hass, user_input, route, control_policy=control_policy
+                )
                 if trace:
                     self._record_action(trace, response)
                 if isinstance(response, ActionFailure):
@@ -258,11 +264,20 @@ class OpenAIConversationEntity(
         cached_prompt = cast(conversation.SystemContent, chat_log.content[0]).content
         if cached_prompt.startswith(_TURN_PROMPT_PLACEHOLDER) != render_per_turn:
             chat_log.llm_api = None
+        if control_policy is not None:
+            # Core caches API instances. Build fresh guarded tools for the current rules.
+            chat_log.llm_api = None
+            selected = (llm_apis,) if isinstance(llm_apis, str) else llm_apis or ()
+            llm_api = ScopedControlAPI(
+                self.hass, control_policy, llm.LLM_API_ASSIST in selected
+            )
+        else:
+            llm_api = llm_apis
 
         try:
             await chat_log.async_provide_llm_data(
                 llm_context,
-                options.get(CONF_LLM_HASS_API),
+                llm_api,
                 _TURN_PROMPT_PLACEHOLDER
                 if render_per_turn
                 else "{% set decisao = {} %}" + prompt,
@@ -280,7 +295,7 @@ class OpenAIConversationEntity(
             user_id = llm_context.context.user_id if llm_context.context else None
             user = await self.hass.auth.async_get_user(user_id) if user_id else None
             core_prompt = cast(conversation.SystemContent, chat_log.content[0]).content
-            if preload_assist and (user is not None or not user_id):
+            if preload_assist and control_policy is None and (user is not None or not user_id):
                 snapshot = async_assist_snapshot(
                     self.hass,
                     for_conversation=True,
@@ -345,6 +360,7 @@ class OpenAIConversationEntity(
                 shortcut_settings,
                 options.get(CONF_LLM_HASS_API),
                 trace,
+                control_policy=control_policy,
             )
             if isinstance(response, ActionFailure):
                 failure = response
@@ -413,6 +429,8 @@ class OpenAIConversationEntity(
         shortcut_settings: Mapping[str, object],
         llm_apis: str | list[str] | None,
         trace: ConversationTrace | None = None,
+        *,
+        control_policy: OriginControlPolicy | None = None,
     ) -> intent.IntentResponse | ActionFailure | None:
         """Classify against configured choices, then execute only the selected action."""
         try:
@@ -450,9 +468,13 @@ class OpenAIConversationEntity(
         self._record_decision(trace, result)
         response = None
         if isinstance(result.route, DecisionRoute):
-            response = await async_execute_decision_route(self.hass, user_input, result.route)
+            response = await async_execute_decision_route(
+                self.hass, user_input, result.route, control_policy=control_policy
+            )
         elif isinstance(result.route, ConversationShortcut):
-            response = await async_execute_shortcut(self.hass, user_input, result.route)
+            response = await async_execute_shortcut(
+                self.hass, user_input, result.route, control_policy=control_policy
+            )
         if trace and result.route is not None:
             self._record_action(trace, response)
         return response
@@ -582,6 +604,7 @@ class OpenAIConversationEntity(
         *,
         local_only: bool = False,
         trace: ConversationTrace | None = None,
+        control_policy: OriginControlPolicy | None = None,
     ) -> tuple[intent.IntentResponse | ActionFailure | None, dict[str, str | float | None] | None, bool]:
         """Try local shortcuts before selecting one configured route with Decisions."""
         if not user_input.text.strip():
@@ -600,6 +623,7 @@ class OpenAIConversationEntity(
             self.hass, user_input, settings, routes, llm_apis,
             on_match=(lambda name: trace.step("exact", name=name, outcome="selected"))
             if trace else None,
+            control_policy=control_policy,
         )
         if trace:
             if local_match:
@@ -643,7 +667,9 @@ class OpenAIConversationEntity(
         if trace and combine_questions and prompt_questions:
             trace.step("prompt_questions", count=len(prompt_questions), calls=0)
         if isinstance(result.route, ConversationShortcut):
-            response = await async_execute_shortcut(self.hass, user_input, result.route)
+            response = await async_execute_shortcut(
+                self.hass, user_input, result.route, control_policy=control_policy
+            )
             if trace:
                 self._record_action(trace, response)
 
