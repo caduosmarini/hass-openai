@@ -92,6 +92,7 @@ from .const import (
     CONF_ELEVENLABS_VOICE_ID,
     CONF_IMAGE_MODEL,
     CONF_MAX_TOKENS,
+    CONF_ORIGIN_CONTROL_POLICY,
     CONF_ORIGIN_RULES,
     CONF_ORIGIN_TARGET,
     CONF_ORIGIN_TEXT,
@@ -1047,6 +1048,7 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                 if is_conversation:
                     for field in (
                         CONF_CONVERSATION_ROUTES,
+                        CONF_ORIGIN_CONTROL_POLICY,
                         CONF_DECISIONS_MODEL,
                         CONF_DECISIONS_PROVIDER_ENTRY,
                         CONF_DECISIONS_MIN_CONFIDENCE,

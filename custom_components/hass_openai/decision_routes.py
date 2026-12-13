@@ -32,6 +32,7 @@ from .const import (
 )
 from .conversation_shortcuts import normalize_shortcut_sentence
 from .instructions import async_origin_area_id
+from .control_policy import OriginControlPolicy, control_denied_response
 
 _MAX_OPTIONS = 254  # Each question also includes a normal-conversation choice.
 _MAX_QUESTIONS = 250  # Leave room in triage for four built-in groups and fallback.
@@ -224,7 +225,11 @@ def exact_decision_routes(
 
 
 async def async_execute_decision_route(
-    hass: HomeAssistant, user_input: ConversationInput, route: DecisionRoute
+    hass: HomeAssistant,
+    user_input: ConversationInput,
+    route: DecisionRoute,
+    *,
+    control_policy: OriginControlPolicy | None = None,
 ) -> intent.IntentResponse | ActionFailure | None:
     """Respond locally or call the one configured, authorized script."""
     language = (
@@ -237,6 +242,9 @@ async def async_execute_decision_route(
         return response
     if route.action != "script" or not (entity_id := route.entity_id):
         return None
+    if control_policy is not None:
+        # An arbitrary script can dispatch other services through templates and triggers.
+        return control_denied_response(language)
 
     context = user_input.context
     if (user_id := context.user_id) is not None:

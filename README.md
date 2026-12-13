@@ -31,6 +31,15 @@ Administradores podem abrir **OpenAI Personalizado** na barra lateral e escolher
 - **Atalhos de conversa** edita hora local, temperatura e cenas. **Testar frase** verifica os atalhos locais e, se necessário, consulta o Decisions com a origem e o rascunho. A prévia não usa o histórico da conversa nem executa ações.
 - Em **Decisões com ações**, adicione uma pergunta para cada tipo de pedido, como *Aquecedores do quarto* ou *Luzes da sala*. Use **Cômodos de origem** ou **Dispositivos de origem** para limitar onde a pergunta aparece. A triagem escolhe uma pergunta elegível e a chamada seguinte avalia só as opções dela. Cada opção pode responder com um texto pronto, executar um script exposto ao Assist ou encaminhar à conversa normal. Scripts exigem **Controle de dispositivos**.
 - Os filtros de cada opção continuam valendo dentro da pergunta. Na escolha da ação, **Incluir contexto da conversa** envia as instruções renderizadas do agente e o histórico disponível junto com a fala atual. As configurações anteriores continuam em **Pergunta existente**.
+- **Permissões** restringe o que cada satélite pode controlar antes da execução de uma ação.
+
+### Restringir o controle por satélite ou cômodo
+
+Abra **Permissões** no perfil de conversa, ative **Ativar restrições** e adicione uma regra. Escolha os dispositivos ou cômodos de origem e os destinos por entidade, dispositivo ou cômodo. Use **Permitir só estes destinos** para limitar o controle à lista, ou **Bloquear estes destinos** para impedir o controle da lista. O destino precisa estar em todas as listas de permissão aplicáveis. Qualquer bloqueio prevalece. Uma lista de permissão vazia bloqueia todo o controle para a origem selecionada. A opção vem desativada e origens sem regra continuam com o comportamento do perfil.
+
+Nas configurações do assistente de voz, escolha esse perfil como agente de conversa e desative **Preferir comandos locais**. Verifique o assistente associado a cada palavra de ativação do satélite. As permissões valem para os pedidos que chegam a este agente. O Assist nativo e o Relay Realtime têm caminhos próprios. Automações nativas com gatilho de frase são avaliadas antes do agente, inclusive com a preferência por comandos locais desativada. Para isolar o controle, restrinja a origem dessas automações ou desative-as.
+
+O agente ainda pode usar o modelo para entender a frase. O código verifica as permissões antes de executar os atalhos e os comandos do modelo. Para origens restritas, o agente aceita controles diretos de luzes, interruptores, coberturas, ventiladores, climatização, umidificadores e players de mídia compatíveis expostos ao Assist. Grupos nativos do mesmo domínio exigem permissão para o grupo e cada membro. Scripts, cenas e operações indiretas, como delegar o controle ao Music Assistant, ficam indisponíveis nesse caminho. Use **Testar uma frase** para ver quando um atalho seria bloqueado sem executar a ação.
 
 ### Configuração pelo HA-MCP
 
@@ -52,6 +61,24 @@ Para alterar as frases exatas de uma única cena, passe este `row_edit` em `data
   "operation": "update",
   "match": {"name": "Sala — Off"},
   "values": {"sentences": "apaga a luz\napaga a sala"}
+}
+```
+
+Para cadastrar uma permissão em `settings` com `update_configuration`, use a estrutura abaixo. Substitua `ID_DO_SATELITE` pelo ID do dispositivo de origem e `bathroom` pelo ID do cômodo de destino.
+
+```json
+{
+  "origin_control_policy": {
+    "enabled": true,
+    "rules": [
+      {
+        "name": "Voice só controla o banheiro",
+        "source_devices": ["ID_DO_SATELITE"],
+        "mode": "allow",
+        "areas": ["bathroom"]
+      }
+    ]
+  }
 }
 ```
 - **Prompts** edita as instruções gerais e as regras por cômodo ou dispositivo.

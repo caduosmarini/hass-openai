@@ -62,6 +62,7 @@ from .const import (
     LOGGER,
 )
 from .instructions import async_origin_area_id
+from .control_policy import OriginControlPolicy, control_denied_response
 
 _MAX_ROUTES = 254  # Reserve one classifier choice for the normal conversation.
 _WORDS = re.compile(r"[^\W_]+")
@@ -689,6 +690,8 @@ async def async_execute_shortcut(
     hass: HomeAssistant,
     user_input: ConversationInput,
     shortcut: ConversationShortcut,
+    *,
+    control_policy: OriginControlPolicy | None = None,
 ) -> intent.IntentResponse | ActionFailure:
     """Use an exposed and authorized shortcut target, or report why it failed."""
     language = _response_language(hass, user_input)
@@ -696,6 +699,8 @@ async def async_execute_shortcut(
         return _clock_response(language)
     entity_id = shortcut.entity_id
     temperature = shortcut.kind == "temperature"
+    if control_policy is not None and not temperature and not control_policy.allows_direct(hass, entity_id):
+        return control_denied_response(language)
     if (user_id := user_input.context.user_id) is not None:
         permission = POLICY_READ if temperature else POLICY_CONTROL
         user = await hass.auth.async_get_user(user_id)
@@ -821,6 +826,7 @@ async def async_local_shortcut(
     llm_apis: str | Sequence[str] | None,
     *,
     on_match: Callable[[str], None] | None = None,
+    control_policy: OriginControlPolicy | None = None,
 ) -> tuple[bool, intent.IntentResponse | ActionFailure | None]:
     """Report a local match separately from the result of executing it."""
     if not settings.get(CONF_SHORTCUTS_ENABLED, False):
@@ -844,13 +850,17 @@ async def async_local_shortcut(
         action, player = music_shortcut
         if on_match:
             on_match(action.label)
+        if control_policy is not None and not control_policy.allows_direct(hass, player.entity_id):
+            return True, control_denied_response(_response_language(hass, user_input))
         return True, await _async_execute_music_action(hass, user_input, action, player)
     if match_count != 1:
         return bool(match_count), None
     if matches:
         if on_match:
             on_match(matches[0].name)
-        return True, await async_execute_shortcut(hass, user_input, matches[0])
+        return True, await async_execute_shortcut(
+            hass, user_input, matches[0], control_policy=control_policy
+        )
 
     if on_match:
         on_match("Hora local")
