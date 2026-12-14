@@ -1287,11 +1287,58 @@ class HassOpenAIPanel extends HTMLElement {
     }
     const request = {entry_id: profile.entryId, subentry_id: profile.id};
     const list = el("div", {"aria-live": "polite"});
+    const retention = el("small");
+    const voiceRecording = ({id, at}, voiceName) => {
+      const message = el("div", {role: "status"});
+      const date = new Date(at);
+      const when = Number.isNaN(date.getTime()) ? at : HISTORY_DATE.format(date);
+      const command = {type: "hass_openai/panel/voice_recording", ...request, recording_id: id};
+      const listen = el("button", {type: "button", "aria-label": `Ouvir amostra de ${voiceName}`,
+        onclick: async () => {
+          listen.disabled = remove.disabled = true;
+          message.replaceChildren("Carregando áudio…");
+          try {
+            const {recording} = await this._hass.callWS(command);
+            if (!message.isConnected) return;
+            const player = el("audio", {controls: true, src: `data:audio/wav;base64,${recording}`});
+            message.replaceChildren(player);
+            listen.hidden = true;
+            await player.play().catch(() => {});
+          } catch (error) {
+            message.replaceChildren(formError(error, "Não consegui carregar esta gravação."));
+          } finally {
+            listen.disabled = remove.disabled = false;
+          }
+        }},
+      "Ouvir");
+      const remove = el("button", {type: "button",
+        onclick: async () => {
+          if (!window.confirm("Apagar o áudio guardado para reprodução? O cadastro da voz conserva a amostra.")) return;
+          listen.disabled = remove.disabled = true;
+          try {
+            await this._hass.callWS({...command, delete: true});
+            if (list.isConnected) await load();
+          } catch (error) {
+            message.append(el("p", {class: "failure"}, formError(error, "Não consegui apagar o áudio.")));
+          } finally {
+            listen.disabled = remove.disabled = false;
+          }
+        }},
+      "Apagar áudio");
+      return el("li", {}, el("span", {}, when),
+        el("div", {class: "bar"}, listen, remove), message);
+    };
     const load = async () => {
       try {
-        const {voices} = await this._hass.callWS({type: "hass_openai/panel/voices", ...request});
+        const {voices, playback_limit} = await this._hass.callWS({type: "hass_openai/panel/voices", ...request});
+        if (!list.isConnected) return;
+        retention.textContent = Number.isInteger(playback_limit)
+          ? `O painel conserva até ${playback_limit} gravações recentes para ouvir depois.` : "";
         list.replaceChildren(voices.length ? el("ul", {}, voices.map((voice) =>
-          el("li", {}, voice.name, ` · ${voice.samples} ${voice.samples === 1 ? "amostra" : "amostras"}`)))
+          el("li", {}, el("details", {class: "disclosure"},
+            el("summary", {}, voice.name, ` · ${voice.samples} ${voice.samples === 1 ? "amostra" : "amostras"}`),
+            voice.recordings?.length ? el("ul", {}, voice.recordings.map((sample) =>
+              voiceRecording(sample, voice.name))) : el("p", {}, "Nenhum áudio disponível para reprodução.")))))
           : el("p", {}, "Nenhuma voz cadastrada."));
       } catch (error) {
         list.replaceChildren(el("p", {class: "failure"}, formError(error, "Erro ao carregar as vozes.")),
@@ -1308,11 +1355,12 @@ class HassOpenAIPanel extends HTMLElement {
       save.disabled = record.disabled = true;
       status.textContent = "Cadastrando a amostra…";
       try {
-        await this._hass.callWS({type: "hass_openai/panel/enroll_voice", ...request,
+        const result = await this._hass.callWS({type: "hass_openai/panel/enroll_voice", ...request,
           name: name.value, recording});
         recording = undefined;
         preview.replaceChildren();
-        status.textContent = "Amostra cadastrada.";
+        status.textContent = result?.playback_saved === false
+          ? "Amostra cadastrada. Não consegui guardar o áudio para reprodução." : "Amostra cadastrada.";
         await load();
       } catch (error) {
         status.textContent = formError(error, "Não foi possível cadastrar a amostra.");
@@ -1395,7 +1443,7 @@ class HassOpenAIPanel extends HTMLElement {
     queueMicrotask(() => { if (list.isConnected) void load(); });
     return region("Vozes cadastradas",
       "Grave até 8 segundos. Use o mesmo nome para adicionar outras amostras à pessoa.",
-      list, field("Nome da pessoa", name),
+      list, retention, field("Nome da pessoa", name),
       el("div", {class: "bar"}, record, save), preview, status);
   }
 
@@ -2138,9 +2186,10 @@ class HassOpenAIPanel extends HTMLElement {
       save.disabled = name.disabled = true;
       status.textContent = "Cadastrando o trecho…";
       try {
-        await this._hass.callWS({type: "hass_openai/panel/enroll_voice", entry_id: profile.entryId,
+        const result = await this._hass.callWS({type: "hass_openai/panel/enroll_voice", entry_id: profile.entryId,
           subentry_id: profile.id, name: name.value, sample: step.sample});
-        details.replaceWith(el("p", {role: "status"}, "Amostra de voz cadastrada."));
+        details.replaceWith(el("p", {role: "status"}, result?.playback_saved === false
+          ? "Amostra cadastrada. Não consegui guardar o áudio para reprodução." : "Amostra cadastrada."));
       } catch (error) {
         status.textContent = formError(error, "Não foi possível cadastrar o trecho.");
         save.disabled = name.disabled = false;

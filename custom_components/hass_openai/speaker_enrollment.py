@@ -107,8 +107,8 @@ async def async_list_voices(
 
 async def async_enroll_voice(
     hass: HomeAssistant, options: Mapping[str, Any], name: str, audio: bytes,
-) -> None:
-    """Create or find a person and add a WAV to their profile."""
+) -> str:
+    """Create or find a person, add the WAV, and return the person's ID."""
     name = " ".join(name.split())
     if not name or len(name) > 80 or not name.isprintable():
         raise ValueError("Informe um nome válido com até 80 caracteres.")
@@ -124,4 +124,5 @@ async def async_enroll_voice(
             speaker_id = uuid5(NAMESPACE_URL, "hass-openai/voice/" + name.casefold()).hex
             await _request(hass, options, "PUT", f"speakers/{speaker_id}", name=name)
         await _request(hass, options, "POST", f"speakers/{speaker_id}/samples", audio=audio)
+        return speaker_id
 

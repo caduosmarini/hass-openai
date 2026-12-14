@@ -78,6 +78,7 @@ from .providers import default_decision_model, is_deepseek, resolve_provider_ent
 from .routing_choices import TRIAGE_QUESTION, RoutingResult, async_route_request
 from .speaker_recognition import (
     CONF_SPEAKER_HISTORY_SAMPLES,
+    SpeakerRecognition,
     remember_speaker_sample,
     take_speaker,
 )
@@ -100,6 +101,22 @@ _CORE_ASSIST_CONTEXT = re.compile(
     r"(?:^- (?:areas|domain|names):[^\n]*(?:\n|$)(?:^(?:[ \t]+[^\n]*)?\n)*)+",
     re.MULTILINE,
 )
+
+def _speaker_prompt(speaker: SpeakerRecognition | None) -> str:
+    """Give the model the local speaker recognition result for this turn."""
+    if speaker is None:
+        return ""
+    if not speaker.name:
+        return (
+            "Local voice recognition did not identify the current speaker. "
+            "Do not infer a voice match from an earlier turn."
+        )
+    return (
+        "Local voice recognition matched the current speaker to the enrolled voice "
+        + json.dumps(speaker.name, ensure_ascii=False)
+        + ". Use this name for the current speaker. If the speaker asks who they are, "
+        "say whose voice was recognized. Mention authentication only if explicitly relevant."
+    )
 
 
 def _with_assist_snapshot(prompt: str, api_prompt: str, snapshot: str) -> str:
@@ -331,11 +348,7 @@ class OpenAIConversationEntity(
         origin = "\n\n".join(filter(None, (
             async_origin_instructions(self.hass, options, user_input.device_id),
             async_voice_conversation_instructions(self.hass, self.entry),
-            (
-                "Voice recognition (use this name for personalization only): "
-                + json.dumps(speaker.name, ensure_ascii=False)
-                if speaker is not None and speaker.name else ""
-            ),
+            _speaker_prompt(speaker),
         )))
         voice_progress = (
             _VOICE_PROGRESS_INSTRUCTIONS

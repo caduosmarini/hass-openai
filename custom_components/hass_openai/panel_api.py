@@ -173,6 +173,7 @@ from .relay_context import (
 )
 from .routing_choices import FALLBACK_CHOICE, TRIAGE_QUESTION, async_route_request
 from .speaker_enrollment import async_enroll_voice, async_list_voices, decode_sample
+from .speaker_recordings import MAX_RECORDINGS, async_speaker_recordings, recording_scope
 from .speaker_recognition import (
     CONF_SPEAKER_HISTORY_SAMPLES,
     clear_speaker_samples,
@@ -932,12 +933,59 @@ async def _async_voices(
     if profile is None or profile[1].subentry_type != "stt":
         connection.send_error(msg["id"], "not_found", "Perfil de transcrição indisponível.")
         return
+    entry, subentry = profile
     try:
-        voices = await async_list_voices(hass, profile[1].data)
+        voices = await async_list_voices(hass, subentry.data)
     except ValueError as err:
         connection.send_error(msg["id"], "speaker_error", str(err))
         return
-    connection.send_result(msg["id"], {"voices": voices})
+    try:
+        recordings = await async_speaker_recordings(hass).async_list(
+            recording_scope(entry.entry_id, subentry.subentry_id, subentry.data[CONF_SPEAKER_ID_URL])
+        )
+    except (HomeAssistantError, OSError, ValueError):
+        recordings = {}
+    for voice in voices:
+        voice["recordings"] = recordings.get(voice["id"], [])
+    connection.send_result(msg["id"], {"voices": voices, "playback_limit": MAX_RECORDINGS})
+
+
+@websocket_api.websocket_command({
+    probatio.Required("type"): "hass_openai/panel/voice_recording",
+    **_VOICE_REQUEST,
+    probatio.Required("recording_id"): str,
+    probatio.Optional("delete", default=False): bool,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _async_voice_recording(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    profile = _async_get_profile(hass, msg)
+    if profile is None or profile[1].subentry_type != "stt":
+        connection.send_error(msg["id"], "not_found", "Perfil de transcrição indisponível.")
+        return
+    entry, subentry = profile
+    if not (endpoint := subentry.data.get(CONF_SPEAKER_ID_URL)):
+        connection.send_error(msg["id"], "not_found", "O perfil está sem identificador de voz.")
+        return
+    scope = recording_scope(entry.entry_id, subentry.subentry_id, endpoint)
+    store = async_speaker_recordings(hass)
+    try:
+        if msg["delete"]:
+            found = await store.async_remove(scope, msg["recording_id"])
+            result = None
+        else:
+            audio = await store.async_get(scope, msg["recording_id"])
+            found = audio is not None
+            result = {"recording": audio}
+    except (HomeAssistantError, OSError, ValueError):
+        connection.send_error(msg["id"], "speaker_error", "Não consegui acessar as gravações.")
+        return
+    if found:
+        connection.send_result(msg["id"], result)
+    else:
+        connection.send_error(msg["id"], "not_found", "Esta gravação não está disponível.")
 
 
 @websocket_api.websocket_command({
@@ -976,12 +1024,12 @@ async def _async_enroll_voice(
             profile = _async_get_profile(hass, {"entry_id": stt_entry, "subentry_id": stt_subentry})
             if profile is None or profile[1].subentry_type != "stt":
                 raise ValueError("O perfil de transcrição deste pedido está indisponível.")
-            subentry = profile[1]
+            entry, subentry = profile
         elif not key and "recording" in msg and subentry.subentry_type == "stt":
             audio = decode_sample(msg["recording"])
         else:
             raise ValueError("Escolha uma interação recente ou grave uma amostra.")
-        await async_enroll_voice(hass, subentry.data, msg["name"], audio)
+        speaker_id = await async_enroll_voice(hass, subentry.data, msg["name"], audio)
         if key:
             forget_speaker_sample(hass, key)
     except ValueError as err:
@@ -990,7 +1038,14 @@ async def _async_enroll_voice(
     finally:
         if claimed:
             in_progress.discard(key)
-    connection.send_result(msg["id"])
+    scope = recording_scope(
+        entry.entry_id, subentry.subentry_id, subentry.data[CONF_SPEAKER_ID_URL]
+    )
+    try:
+        playback_saved = await async_speaker_recordings(hass).async_add(scope, speaker_id, audio)
+    except (HomeAssistantError, OSError, ValueError):
+        playback_saved = False
+    connection.send_result(msg["id"], {"playback_saved": playback_saved})
 
 
 def _shortcut_display(route: ConversationShortcut) -> dict[str, Any]:
@@ -1637,6 +1692,7 @@ def async_register_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _async_save)
     websocket_api.async_register_command(hass, _async_history)
     websocket_api.async_register_command(hass, _async_voices)
+    websocket_api.async_register_command(hass, _async_voice_recording)
     websocket_api.async_register_command(hass, _async_enroll_voice)
     websocket_api.async_register_command(hass, _async_preview)
     websocket_api.async_register_command(hass, _async_phrases)

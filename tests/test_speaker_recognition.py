@@ -12,6 +12,7 @@ from homeassistant.components import stt
 
 from custom_components.hass_openai import speaker_enrollment, speaker_recognition
 from custom_components.hass_openai.const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
+from custom_components.hass_openai.conversation import _speaker_prompt
 
 _METADATA = stt.SpeechMetadata(
     "pt-BR", stt.AudioFormats.WAV, stt.AudioCodecs.PCM,
@@ -24,6 +25,14 @@ _CHUNKS = [b"\x00\x00" * 16000, _SPEECH, _SPEECH, _SPEECH]
 
 
 class SpeakerRecognitionTest(IsolatedAsyncioTestCase):
+    def test_provides_the_recognition_result_as_context_for_this_turn(self):
+        recognized = speaker_recognition.SpeakerRecognition(_TEXT, "cadu", "Cadu")
+        unknown = speaker_recognition.SpeakerRecognition(_TEXT)
+        self.assertIn('matched the current speaker to the enrolled voice "Cadu"', _speaker_prompt(recognized))
+        self.assertIn("did not identify the current speaker", _speaker_prompt(unknown))
+        self.assertNotIn("Cadu", _speaker_prompt(unknown))
+        self.assertEqual(_speaker_prompt(None), "")
+
     async def _transcribe(self, recognition_started: asyncio.Event, *, enabled: bool = True):
         async def stream():
             for chunk in _CHUNKS:

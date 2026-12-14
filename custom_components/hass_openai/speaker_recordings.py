@@ -1,0 +1,105 @@
+"""Private playback copies of voice samples enrolled through the panel."""
+
+import asyncio
+from base64 import b64encode
+from hashlib import sha256
+import json
+from typing import TypedDict
+from uuid import uuid4
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import DOMAIN
+from .speaker_enrollment import MAX_SAMPLE_BYTES
+
+MAX_RECORDINGS = 40
+_STORE_KEY = f"{DOMAIN}.speaker_recordings"
+
+
+class _Recording(TypedDict):
+    id: str
+    scope: str
+    speaker_id: str
+    at: str
+    audio: str
+
+
+def recording_scope(entry_id: str, subentry_id: str, endpoint: str) -> str:
+    """Bind recordings to an integration entry, STT profile and service."""
+    identifiers = json.dumps((entry_id, subentry_id, endpoint), separators=(",", ":"))
+    return sha256(identifiers.encode()).hexdigest()
+
+
+class SpeakerRecordings:
+    """Store bounded enrollment WAVs without involving the speech pipeline."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store: Store[list[_Recording]] = Store(
+            hass, 1, _STORE_KEY, private=True, atomic_writes=True, serialize_in_event_loop=False
+        )
+        self._lock = asyncio.Lock()
+        self._rows: list[_Recording] | None = None
+
+    async def _async_load(self) -> list[_Recording]:
+        if self._rows is None:
+            self._rows = await self._store.async_load() or []
+        return self._rows
+
+    async def async_add(self, scope: str, speaker_id: str, audio: bytes) -> bool:
+        if not 0 < len(audio) <= MAX_SAMPLE_BYTES:
+            return False
+        row: _Recording = {
+            "id": uuid4().hex,
+            "scope": scope,
+            "speaker_id": speaker_id,
+            "at": dt_util.utcnow().isoformat(),
+            "audio": b64encode(audio).decode("ascii"),
+        }
+        async with self._lock:
+            rows = await self._async_load()
+            updated = [row, *rows[: MAX_RECORDINGS - 1]]
+            await self._store.async_save(updated)
+            self._rows = updated
+        return True
+
+    async def async_list(self, scope: str) -> dict[str, list[dict[str, str]]]:
+        async with self._lock:
+            rows = await self._async_load()
+            recordings: dict[str, list[dict[str, str]]] = {}
+            for row in rows:
+                if row["scope"] == scope:
+                    recordings.setdefault(row["speaker_id"], []).append(
+                        {"id": row["id"], "at": row["at"]}
+                    )
+            return recordings
+
+    async def async_get(self, scope: str, recording_id: str) -> str | None:
+        async with self._lock:
+            return next(
+                (
+                    row["audio"] for row in await self._async_load()
+                    if row["scope"] == scope and row["id"] == recording_id
+                ),
+                None,
+            )
+
+    async def async_remove(self, scope: str, recording_id: str) -> bool:
+        async with self._lock:
+            rows = await self._async_load()
+            updated = [
+                row for row in rows if row["scope"] != scope or row["id"] != recording_id
+            ]
+            if len(updated) == len(rows):
+                return False
+            await self._store.async_save(updated)
+            self._rows = updated
+            return True
+
+
+def async_speaker_recordings(hass: HomeAssistant) -> SpeakerRecordings:
+    """Reuse the same store and lock for all enrollment profiles."""
+    if _STORE_KEY not in hass.data:
+        hass.data[_STORE_KEY] = SpeakerRecordings(hass)
+    return hass.data[_STORE_KEY]
