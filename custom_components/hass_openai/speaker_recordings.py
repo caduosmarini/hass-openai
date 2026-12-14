@@ -4,7 +4,7 @@ import asyncio
 from base64 import b64encode
 from hashlib import sha256
 import json
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 from uuid import uuid4
 
 from homeassistant.core import HomeAssistant
@@ -22,6 +22,7 @@ class _Recording(TypedDict):
     id: str
     scope: str
     speaker_id: str
+    service_scope: NotRequired[str]
     at: str
     audio: str
 
@@ -30,6 +31,11 @@ def recording_scope(entry_id: str, subentry_id: str, endpoint: str) -> str:
     """Bind recordings to an integration entry, STT profile and service."""
     identifiers = json.dumps((entry_id, subentry_id, endpoint), separators=(",", ":"))
     return sha256(identifiers.encode()).hexdigest()
+
+
+def recording_service_scope(endpoint: str) -> str:
+    """Bind new recordings to their server independently of the profile."""
+    return sha256(endpoint.encode()).hexdigest()
 
 
 class SpeakerRecordings:
@@ -47,7 +53,9 @@ class SpeakerRecordings:
             self._rows = await self._store.async_load() or []
         return self._rows
 
-    async def async_add(self, scope: str, speaker_id: str, audio: bytes) -> bool:
+    async def async_add(
+        self, scope: str, speaker_id: str, audio: bytes, *, service_scope: str | None = None,
+    ) -> bool:
         if not 0 < len(audio) <= MAX_SAMPLE_BYTES:
             return False
         row: _Recording = {
@@ -57,6 +65,8 @@ class SpeakerRecordings:
             "at": dt_util.utcnow().isoformat(),
             "audio": b64encode(audio).decode("ascii"),
         }
+        if service_scope is not None:
+            row["service_scope"] = service_scope
         async with self._lock:
             rows = await self._async_load()
             updated = [row, *rows[: MAX_RECORDINGS - 1]]
@@ -96,6 +106,22 @@ class SpeakerRecordings:
             await self._store.async_save(updated)
             self._rows = updated
             return True
+
+    async def async_remove_voice(
+        self, service_scope: str, scopes: set[str], speaker_id: str,
+    ) -> None:
+        """Remove private copies of a deleted voice on this service."""
+        async with self._lock:
+            rows = await self._async_load()
+            updated = [
+                row for row in rows
+                if row["speaker_id"] != speaker_id or (
+                    row.get("service_scope") != service_scope and row["scope"] not in scopes
+                )
+            ]
+            if len(updated) != len(rows):
+                await self._store.async_save(updated)
+                self._rows = updated
 
 
 def async_speaker_recordings(hass: HomeAssistant) -> SpeakerRecordings:

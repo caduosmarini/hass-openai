@@ -12,7 +12,7 @@ from homeassistant.exceptions import Unauthorized
 
 from custom_components.hass_openai import speaker_enrollment
 from custom_components.hass_openai.const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
-from custom_components.hass_openai.panel_api import _async_voice_samples
+from custom_components.hass_openai.panel_api import _async_delete_voice, _async_voice_samples
 
 _BUFFER = BytesIO()
 with wave.open(_BUFFER, "wb") as _file:
@@ -75,3 +75,41 @@ class SpeakerSampleApiTest(IsolatedAsyncioTestCase):
         for message in ({"id": 1}, {"id": 1, "index": 0}):
             with self.assertRaises(Unauthorized):
                 _async_voice_samples(None, connection, message)
+
+    async def test_delete_uses_token_and_only_deletes_a_listed_sample_or_person(self):
+        deleted = []
+
+        async def metadata(request):
+            self.assertEqual(request.headers["Authorization"], "Bearer local-test")
+            return web.json_response({"samples": [{"index": 0, "has_audio": False}]})
+
+        async def delete(request):
+            self.assertEqual(request.headers["Authorization"], "Bearer local-test")
+            deleted.append(request.path)
+            return web.json_response({"deleted": "cadu"})
+
+        app = web.Application()
+        app.router.add_get("/api/speakers/cadu/samples", metadata)
+        app.router.add_delete("/api/speakers/cadu/samples/{index}", delete)
+        app.router.add_delete("/api/speakers/cadu", delete)
+        async with TestServer(app) as server, ClientSession() as session:
+            options = {
+                CONF_SPEAKER_ID_URL: str(server.make_url("/api/identify")),
+                CONF_SPEAKER_ID_TOKEN: "local-test",
+            }
+            with patch.object(speaker_enrollment, "async_get_clientsession", return_value=session):
+                await speaker_enrollment.async_delete_voice(None, options, "cadu", 0)
+                await speaker_enrollment.async_delete_voice(None, options, "cadu")
+                with self.assertRaisesRegex(ValueError, "disponível"):
+                    await speaker_enrollment.async_delete_voice(None, options, "cadu", 1)
+                with self.assertRaisesRegex(ValueError, "inválido"):
+                    await speaker_enrollment.async_delete_voice(None, options, "../cadu")
+                with self.assertRaisesRegex(ValueError, "token"):
+                    await speaker_enrollment.async_delete_voice(None, {}, "cadu")
+        self.assertEqual(deleted, ["/api/speakers/cadu/samples/0", "/api/speakers/cadu"])
+
+    def test_voice_and_sample_delete_require_admin(self):
+        connection = SimpleNamespace(user=SimpleNamespace(is_admin=False))
+        for message in ({"id": 1}, {"id": 1, "index": 0}):
+            with self.assertRaises(Unauthorized):
+                _async_delete_voice(None, connection, message)

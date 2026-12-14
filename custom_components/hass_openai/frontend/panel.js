@@ -1327,10 +1327,40 @@ class HassOpenAIPanel extends HTMLElement {
       return el("li", {}, el("span", {}, label),
         el("div", {class: "bar"}, listen, remove), message);
     };
-    const enrolledVoice = (voice) => {
+    const enrolledVoice = (voice, open = false) => {
       const command = {type: "hass_openai/panel/voice_samples", ...request, speaker_id: voice.id};
       const samples = el("div", {"aria-live": "polite"});
       const count = `${voice.samples} ${voice.samples === 1 ? "amostra" : "amostras"}`;
+      let deleting = false;
+      const deleteButton = (index) => {
+        const person = index === undefined;
+        const label = person ? "Excluir voz" : "Excluir amostra";
+        const button = el("button", {type: "button", "aria-label": person
+          ? `Excluir voz de ${voice.name}` : `Excluir amostra ${index + 1} de ${voice.name}`,
+        onclick: async () => {
+          if (deleting || !window.confirm(person
+            ? `Excluir o cadastro de ${voice.name} e todas as suas amostras no Assist Speaker ID?`
+            : `Excluir a amostra ${index + 1} de ${voice.name} no Assist Speaker ID?`)) return;
+          deleting = button.disabled = true;
+          status.textContent = person ? "Excluindo a voz…" : "Excluindo a amostra…";
+          try {
+            const result = await this._hass.callWS({type: "hass_openai/panel/delete_voice", ...request,
+              speaker_id: voice.id, ...(person ? {} : {index})});
+            status.textContent = person
+              ? result?.playback_cleanup_saved === false
+                ? "Voz excluída. Não consegui apagar as cópias de áudio do painel."
+                : "Voz excluída."
+              : "Amostra excluída.";
+            if (list.isConnected) await load(person ? undefined : voice.id);
+          } catch (error) {
+            status.textContent = formError(error, person
+              ? "Não consegui excluir a voz." : "Não consegui excluir a amostra.");
+          } finally {
+            deleting = button.disabled = false;
+          }
+        }}, label);
+        return button;
+      };
       const recordings = voice.local_recordings ?? voice.recordings ?? [];
       const local = recordings.length ? el("details", {class: "disclosure"},
         el("summary", {}, "Cópias de áudio do painel"),
@@ -1340,12 +1370,12 @@ class HassOpenAIPanel extends HTMLElement {
             {type: "hass_openai/panel/voice_recording", ...request, recording_id: id},
             Number.isNaN(date.getTime()) ? at : HISTORY_DATE.format(date), voice.name, true);
         }))) : null;
-      const details = el("details", {class: "disclosure"},
+      const details = el("details", {class: "disclosure", open},
         el("summary", {}, voice.name, " · ", count),
         Number.isInteger(voice.stored_recordings)
           ? el("p", {}, voice.stored_recordings === 1
             ? "1 gravação no identificador." : `${voice.stored_recordings} gravações no identificador.`) : null,
-        samples, local);
+        samples, local, el("div", {class: "bar"}, deleteButton()));
       if (!voice.samples) return el("li", {}, details);
       const loadSamples = async () => {
         samples.replaceChildren("Carregando amostras…");
@@ -1363,9 +1393,11 @@ class HassOpenAIPanel extends HTMLElement {
               const label = [`Amostra ${sample.index + 1}`, Number.isFinite(duration)
                 ? `${duration.toLocaleString("pt-BR", {maximumFractionDigits: 1})} s de fala` : null]
                 .filter(Boolean).join(" · ");
-              return sample.has_audio
+              const row = sample.has_audio
                 ? voiceRecording({...command, index: sample.index}, label, voice.name)
                 : el("li", {}, label, " · Sem áudio guardado");
+              row.append(el("div", {class: "bar"}, deleteButton(sample.index)));
+              return row;
             })) : el("p", {}, "Nenhuma amostra cadastrada."));
           }
         } catch (error) {
@@ -1378,13 +1410,13 @@ class HassOpenAIPanel extends HTMLElement {
       });
       return el("li", {}, details);
     };
-    const load = async () => {
+    const load = async (openVoice) => {
       try {
         const {voices, playback_limit} = await this._hass.callWS({type: "hass_openai/panel/voices", ...request});
         if (!list.isConnected) return;
         retention.textContent = Number.isInteger(playback_limit)
           ? `O painel conserva até ${playback_limit} gravações recentes para ouvir depois.` : "";
-        list.replaceChildren(voices.length ? el("ul", {}, voices.map(enrolledVoice))
+        list.replaceChildren(voices.length ? el("ul", {}, voices.map((voice) => enrolledVoice(voice, voice.id === openVoice)))
           : el("p", {}, "Nenhuma voz cadastrada."));
       } catch (error) {
         list.replaceChildren(el("p", {class: "failure"}, formError(error, "Erro ao carregar as vozes.")),

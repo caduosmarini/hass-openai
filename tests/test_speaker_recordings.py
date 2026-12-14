@@ -53,6 +53,23 @@ class SpeakerRecordingsTest(IsolatedAsyncioTestCase):
             self.assertIsNone(await store.async_get("scope-a", oldest))
             self.assertEqual(len((await store.async_list("scope-b"))["lucas"]), 2)
 
+    async def test_removing_voice_purges_copies_only_from_its_service(self):
+        with TemporaryDirectory() as directory:
+            hass = HomeAssistant(directory)
+            store = speaker_recordings.SpeakerRecordings(hass)
+            await store.async_add("profile-a", "cadu", b"legacy")
+            await store.async_add("profile-b", "cadu", b"legacy")
+            await store.async_add("removed-profile", "cadu", b"sample", service_scope="server-a")
+            await store.async_add("profile-a", "another", b"sample", service_scope="server-a")
+            await store.async_add("profile-c", "cadu", b"sample", service_scope="server-b")
+
+            await store.async_remove_voice("server-a", {"profile-a", "profile-b"}, "cadu")
+            reloaded = speaker_recordings.SpeakerRecordings(hass)
+            self.assertEqual(set(await reloaded.async_list("profile-a")), {"another"})
+            self.assertEqual(await reloaded.async_list("profile-b"), {})
+            self.assertEqual(await reloaded.async_list("removed-profile"), {})
+            self.assertEqual(set(await reloaded.async_list("profile-c")), {"cadu"})
+
     def test_websocket_playback_and_delete_require_an_admin(self):
         connection = SimpleNamespace(user=SimpleNamespace(is_admin=False))
         for delete in (True, False):

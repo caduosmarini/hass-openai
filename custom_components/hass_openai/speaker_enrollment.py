@@ -45,6 +45,27 @@ def decode_sample(encoded: str) -> bytes:
     return audio
 
 
+def speaker_endpoint(value: Any) -> URL:
+    """Validate and normalize the configured identification URL."""
+    try:
+        endpoint = URL(value)
+        host = endpoint.host
+    except (ValueError, TypeError) as err:
+        raise ValueError("Configure a URL do identificador no perfil de transcrição.") from err
+    if (
+        endpoint.scheme not in {"http", "https"} or not host
+        or endpoint.user is not None or endpoint.query_string or endpoint.fragment
+        or not endpoint.path.endswith("/api/identify")
+    ):
+        raise ValueError("Configure a URL do identificador terminada em /api/identify.")
+    return endpoint
+
+
+def speaker_enrollment_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """Serialize changes to enrollment and its private playback copies."""
+    return hass.data.setdefault("hass_openai_speaker_enrollment_lock", asyncio.Lock())
+
+
 async def _request(
     hass: HomeAssistant,
     options: Mapping[str, Any],
@@ -56,16 +77,7 @@ async def _request(
     allow_missing: bool = False,
     read_wav: bool = False,
 ) -> Any:
-    try:
-        endpoint = URL(options.get(CONF_SPEAKER_ID_URL, ""))
-    except (ValueError, TypeError) as err:
-        raise ValueError("Configure a URL do identificador no perfil de transcrição.") from err
-    if (
-        endpoint.scheme not in {"http", "https"} or not endpoint.host
-        or endpoint.user is not None or endpoint.query_string or endpoint.fragment
-        or not endpoint.path.endswith("/api/identify")
-    ):
-        raise ValueError("Configure a URL do identificador terminada em /api/identify.")
+    endpoint = speaker_endpoint(options.get(CONF_SPEAKER_ID_URL, ""))
     endpoint = endpoint.with_path(endpoint.path.removesuffix("/identify") + "/" + path)
     headers = {}
     if token := options.get(CONF_SPEAKER_ID_TOKEN):
@@ -173,6 +185,26 @@ async def async_get_voice_sample_audio(
     return await _request(hass, options, "GET", f"speakers/{speaker_id}/samples/{index}/audio", read_wav=True)
 
 
+async def async_delete_voice(
+    hass: HomeAssistant, options: Mapping[str, Any], speaker_id: str,
+    index: int | None = None,
+) -> None:
+    """Delete an enrolled person or a sample listed by the identifier."""
+    if not options.get(CONF_SPEAKER_ID_TOKEN):
+        raise ValueError("Configure o token do identificador antes de excluir vozes ou amostras.")
+    if not _ID.fullmatch(speaker_id):
+        raise ValueError("Identificador de voz inválido.")
+    path = f"speakers/{speaker_id}"
+    if index is not None:
+        if _sample_count(index) is None:
+            raise ValueError("Identificador de amostra inválido.")
+        samples = await async_list_voice_samples(hass, options, speaker_id)
+        if samples is None or not any(sample["index"] == index for sample in samples):
+            raise ValueError("Esta amostra não está disponível para exclusão.")
+        path += f"/samples/{index}"
+    await _request(hass, options, "DELETE", path)
+
+
 async def async_enroll_voice(
     hass: HomeAssistant, options: Mapping[str, Any], name: str, audio: bytes,
 ) -> str:
@@ -180,17 +212,15 @@ async def async_enroll_voice(
     name = " ".join(name.split())
     if not name or len(name) > 80 or not name.isprintable():
         raise ValueError("Informe um nome válido com até 80 caracteres.")
-    lock = hass.data.setdefault("hass_openai_speaker_enrollment_lock", asyncio.Lock())
-    async with lock:
-        voices = await async_list_voices(hass, options)
-        matches = [voice for voice in voices if voice["name"].casefold() == name.casefold()]
-        if len(matches) > 1:
-            raise ValueError("Há mais de uma voz com esse nome no identificador.")
-        if matches:
-            speaker_id = matches[0]["id"]
-        else:
-            speaker_id = uuid5(NAMESPACE_URL, "hass-openai/voice/" + name.casefold()).hex
-            await _request(hass, options, "PUT", f"speakers/{speaker_id}", name=name)
-        await _request(hass, options, "POST", f"speakers/{speaker_id}/samples", audio=audio)
-        return speaker_id
+    voices = await async_list_voices(hass, options)
+    matches = [voice for voice in voices if voice["name"].casefold() == name.casefold()]
+    if len(matches) > 1:
+        raise ValueError("Há mais de uma voz com esse nome no identificador.")
+    if matches:
+        speaker_id = matches[0]["id"]
+    else:
+        speaker_id = uuid5(NAMESPACE_URL, "hass-openai/voice/" + name.casefold()).hex
+        await _request(hass, options, "PUT", f"speakers/{speaker_id}", name=name)
+    await _request(hass, options, "POST", f"speakers/{speaker_id}/samples", audio=audio)
+    return speaker_id
 
