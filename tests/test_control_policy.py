@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
+from homeassistant.components import conversation
 from homeassistant.components.homeassistant.exposed_entities import DATA_EXPOSED_ENTITIES
 from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import Context, State
@@ -12,7 +13,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
 from custom_components.hass_openai import control_policy
-from custom_components.hass_openai.const import CONF_ORIGIN_CONTROL_POLICY
+from custom_components.hass_openai.const import (
+    CONF_DECISIONS_ENABLED,
+    CONF_EXPANDED_DECISIONS,
+    CONF_ORIGIN_CONTROL_POLICY,
+    CONF_PRELOAD_ASSIST_ENTITIES,
+)
 from custom_components.hass_openai.conversation import OpenAIConversationEntity
 from custom_components.hass_openai.control_policy import (
     ControlPermittedTarget,
@@ -172,7 +178,7 @@ class ControlPolicyTest(IsolatedAsyncioTestCase):
             _async_handle_chat_log=AsyncMock(),
         )
         user_input = SimpleNamespace(
-            text="liga a luz", device_id="speaker", extra_system_prompt=None,
+            text="liga a luz", device_id="speaker", satellite_id=None, extra_system_prompt=None,
             as_llm_context=lambda _: self.context,
         )
         chat_log = SimpleNamespace(
@@ -217,6 +223,54 @@ class ControlPolicyTest(IsolatedAsyncioTestCase):
         result = await tool.async_call(self.hass, llm.ToolInput(tool.name, {}), self.context)
         self.assertEqual(result.data["entities"], [])
         self.services.async_call.assert_not_awaited()
+
+    async def test_expanded_decisions_and_conversation_share_system_context(self):
+        text = "liga a luz"
+        options = {
+            CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
+            CONF_PRELOAD_ASSIST_ENTITIES: True,
+            CONF_EXPANDED_DECISIONS: {CONF_DECISIONS_ENABLED: True},
+        }
+        agent = SimpleNamespace(
+            hass=self.hass, subentry=SimpleNamespace(data=options), entry=None,
+            _expanded_pending={}, _render_instructions=lambda *_: "Rendered Jinja",
+            _async_get_decision_answers=AsyncMock(),
+            _async_expanded_route=AsyncMock(return_value=(None, None)),
+            _async_handle_chat_log=AsyncMock(),
+        )
+        user_input = SimpleNamespace(
+            text=text, device_id="speaker", satellite_id=None, extra_system_prompt="Extra context",
+            as_llm_context=lambda _: self.context,
+        )
+        chat_log = SimpleNamespace(conversation_id="test", content=[
+            conversation.SystemContent(content=""),
+            conversation.UserContent(content="A pergunta anterior"),
+            conversation.UserContent(content=text),
+        ], llm_api=None)
+
+        async def provide_context(context, api, template, extra):
+            chat_log.content[0] = conversation.SystemContent(
+                content=f"{template}\nNative Assist context\n{extra}",
+            )
+            chat_log.llm_api = SimpleNamespace(api_prompt="Native Assist context", tools=[])
+
+        chat_log.async_provide_llm_data = provide_context
+        with (
+            patch("custom_components.hass_openai.conversation.async_voice_conversation_instructions",
+                  return_value="Origin voice context"),
+            patch("custom_components.hass_openai.conversation.async_assist_snapshot",
+                  return_value="Preloaded Assist inventory"),
+            patch("custom_components.hass_openai.conversation.conversation.async_get_result_from_chat_log"),
+        ):
+            await OpenAIConversationEntity._async_process_message(agent, user_input, chat_log)
+
+        decisions = agent._async_expanded_route.await_args
+        model = agent._async_handle_chat_log.await_args.kwargs
+        self.assertEqual(decisions.args[5], model["system_prompt"])
+        self.assertEqual(decisions.args[6], model["origin_instructions"])
+        for expected in ("Rendered Jinja", "Native Assist context", "Extra context", "Preloaded Assist inventory"):
+            self.assertIn(expected, model["system_prompt"])
+        self.assertEqual([item["content"] for item in decisions.kwargs["history"]], ["A pergunta anterior"])
 
     async def test_decision_scripts_and_scene_shortcuts_are_refused(self):
         policy = OriginControlPolicy((rule("deny", areas=["hall"]),))

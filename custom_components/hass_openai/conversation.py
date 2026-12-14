@@ -1,7 +1,7 @@
 """Conversation support for OpenAI."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 import json
@@ -63,7 +63,7 @@ from .decisions import (
     conversation_questions,
     decision_values,
 )
-from .entity import OpenAIBaseLLMEntity
+from .entity import OpenAIBaseLLMEntity, _convert_content_to_param, _format_tool
 from .expanded_actions import (
     async_execute_expanded_action,
     async_expanded_actions,
@@ -306,47 +306,6 @@ class OpenAIConversationEntity(
             elif response is not None:
                 return self._record_direct_response(chat_log, response)
 
-        origin = None
-        expanded_prompt = None
-        if expanded:
-            origin = "\n\n".join(filter(None, (
-                async_origin_instructions(self.hass, options, user_input.device_id),
-                async_voice_conversation_instructions(self.hass, self.entry),
-            )))
-            area = async_origin_area_name(self.hass, user_input.device_id)
-            if pending and pending.expires_at > monotonic() and not matches:
-                expanded_prompt = pending.prompt
-            else:
-                pending = None
-                user_id = user_input.context.user_id
-                user = await self.hass.auth.async_get_user(user_id) if user_id else None
-                questions = self._decision_questions(question_rows) if evaluate else {}
-                expanded_prompt = await async_prepare_expanded_prompt(
-                    user_input.text, prompt, origin, area, questions,
-                    partial(self._async_get_decision_answers, trace=trace),
-                    lambda values: self._render_instructions(
-                        prompt, llm_context, values, user.name if user is not None else None
-                    ),
-                )
-            if not matches and user_input.text.strip():
-                response, question = await self._async_expanded_route(
-                    user_input, chat_log, routes, shortcuts, shortcut_settings, llm_apis,
-                    expanded_prompt, origin, area, pending,
-                    expanded_settings.get(CONF_EXPANDED_DECISIONS_ROUND_TIES_UP, False),
-                    trace,
-                    control_policy=control_policy,
-                )
-                if question is not None and clarification_key is not None:
-                    self._remember_expanded_clarification(
-                        clarification_key, question, expanded_prompt
-                    )
-                if isinstance(response, ActionFailure):
-                    failure = response
-                elif response is not None:
-                    return self._record_direct_response(
-                        chat_log, response, continue_conversation=question is not None
-                    )
-
         # Core can reuse the system prompt when tools are enabled. Keep a stable
         # placeholder in that cache and replace it only in the provider request.
         cached_prompt = cast(conversation.SystemContent, chat_log.content[0]).content
@@ -379,6 +338,14 @@ class OpenAIConversationEntity(
                 return self._record_recovery_error(user_input, chat_log)
             return err.as_conversation_result()
 
+        origin = "\n\n".join(filter(None, (
+            async_origin_instructions(self.hass, options, user_input.device_id),
+            async_voice_conversation_instructions(self.hass, self.entry),
+        )))
+        voice_progress = (
+            _VOICE_PROGRESS_INSTRUCTIONS
+            if user_input.satellite_id and chat_log.llm_api and chat_log.llm_api.tools else ""
+        )
         system_prompt = None
         if render_per_turn or preload_assist:
             user_id = llm_context.context.user_id if llm_context.context else None
@@ -395,28 +362,59 @@ class OpenAIConversationEntity(
                 if snapshot:
                     api_prompt = chat_log.llm_api.api_prompt if chat_log.llm_api else ""
                     core_prompt = _with_assist_snapshot(core_prompt, api_prompt, snapshot)
-            if render_per_turn:
-                instructions = expanded_prompt
-                if instructions is None:
-                    if evaluate and decisions is None:
-                        decisions = await self._async_get_decisions(
-                            user_input.text, question_rows, trace
-                        )
-                    instructions = self._render_instructions(
-                        prompt,
-                        llm_context,
-                        decisions or {},
-                        user.name if user is not None else None,
+            if expanded:
+                area = async_origin_area_name(self.hass, user_input.device_id)
+                decisions_origin = "\n\n".join(filter(None, (origin, voice_progress)))
+                history = [
+                    item for item in _convert_content_to_param(chat_log.content[1:])
+                    if item.get("type") in ("message", "function_call", "function_call_output")
+                ]
+                if (history and history[-1].get("role") == "user"
+                        and history[-1].get("content") == user_input.text):
+                    history.pop()
+                tools = [
+                    _format_tool(tool, chat_log.llm_api.custom_serializer)
+                    for tool in chat_log.llm_api.tools
+                ] if chat_log.llm_api else []
+                base_context = core_prompt.removeprefix(_TURN_PROMPT_PLACEHOLDER)
+                if pending and pending.expires_at > monotonic() and not matches:
+                    instructions = pending.prompt
+                else:
+                    pending = None
+                    questions = self._decision_questions(question_rows) if evaluate else {}
+                    instructions = await async_prepare_expanded_prompt(
+                        user_input.text, prompt, decisions_origin, area, questions,
+                        partial(self._async_get_decision_answers, trace=trace),
+                        lambda values: self._render_instructions(
+                            prompt, llm_context, values, user.name if user is not None else None
+                        ),
+                        context_prompt=base_context, history=history, tools=tools,
                     )
-                core_prompt = instructions + core_prompt.removeprefix(
-                    _TURN_PROMPT_PLACEHOLDER
+                core_prompt = instructions + base_context
+                if not matches and user_input.text.strip():
+                    response, question = await self._async_expanded_route(
+                        user_input, routes, shortcuts, shortcut_settings, llm_apis,
+                        core_prompt, decisions_origin, area, pending,
+                        expanded_settings.get(CONF_EXPANDED_DECISIONS_ROUND_TIES_UP, False),
+                        trace, history=history, tools=tools, control_policy=control_policy,
+                    )
+                    if question is not None and clarification_key is not None:
+                        self._remember_expanded_clarification(clarification_key, question, instructions)
+                    if isinstance(response, ActionFailure):
+                        failure = response
+                    elif response is not None:
+                        return self._record_direct_response(
+                            chat_log, response, continue_conversation=question is not None
+                        )
+            elif render_per_turn:
+                if evaluate and decisions is None:
+                    decisions = await self._async_get_decisions(user_input.text, question_rows, trace)
+                instructions = self._render_instructions(
+                    prompt, llm_context, decisions or {}, user.name if user is not None else None,
                 )
+                core_prompt = instructions + core_prompt.removeprefix(_TURN_PROMPT_PLACEHOLDER)
             system_prompt = core_prompt
 
-        if origin is None:
-            origin = async_origin_instructions(self.hass, options, user_input.device_id)
-            voice = async_voice_conversation_instructions(self.hass, self.entry)
-            origin = "\n\n".join(filter(None, (origin, voice)))
         if not expanded and routes and not matches and failure is None:
             evidence = user_input.text
             if any(question.include_context for question in routes):
@@ -465,8 +463,8 @@ class OpenAIConversationEntity(
             trace.step("llm", outcome="started")
         if failure is not None:
             origin = "\n\n".join(filter(None, (origin, failure.model_context())))
-        if user_input.satellite_id and chat_log.llm_api and chat_log.llm_api.tools:
-            origin = "\n\n".join(filter(None, (origin, _VOICE_PROGRESS_INSTRUCTIONS)))
+        if voice_progress:
+            origin = "\n\n".join(filter(None, (origin, voice_progress)))
         try:
             await self._async_handle_chat_log(
                 chat_log,
@@ -536,7 +534,6 @@ class OpenAIConversationEntity(
     async def _async_expanded_route(
         self,
         user_input: conversation.ConversationInput,
-        chat_log: conversation.ChatLog,
         routes: tuple[DecisionQuestion, ...],
         configured_shortcuts: tuple[ConversationShortcut, ...],
         shortcut_settings: Mapping[str, object],
@@ -548,6 +545,8 @@ class OpenAIConversationEntity(
         round_ties_up: bool,
         trace: ConversationTrace | None,
         *,
+        history: Sequence[Mapping[str, object]],
+        tools: Sequence[Mapping[str, object]],
         control_policy: OriginControlPolicy | None = None,
     ) -> tuple[intent.IntentResponse | ActionFailure | None, PendingExpandedDecision | None]:
         """Gather eligible options and act only on an accepted selection."""
@@ -563,19 +562,11 @@ class OpenAIConversationEntity(
         )
         language = self.hass.config.language if user_input.language == "*" else user_input.language
         triage_minimum, action_minimum = self._shortcut_probabilities()
-        history = [
-            {"role": item.role, "text": item.content[:2000]}
-            for item in chat_log.content[1:]
-            if isinstance(item, (conversation.UserContent, conversation.AssistantContent))
-            and isinstance(item.content, str)
-        ]
-        if history and history[-1] == {"role": "user", "text": user_input.text[:2000]}:
-            history.pop()
-        history = history[-8:]
         result = await async_route_expanded(
             user_input.text, shortcuts, routes, actions,
             self._routing_evaluator(trace, triage_minimum, action_minimum),
             prompt=prompt, origin=origin, origin_area=area, language=language, history=history,
+            tools=tools,
             known_areas=async_expanded_area_names(self.hass) if actions else None,
             triage_min_probability=triage_minimum, min_probability=action_minimum,
             pending=pending.decision if pending else None,

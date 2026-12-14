@@ -122,14 +122,6 @@ class ExpandedRoutingResult(RoutingResult):
     pending: PendingExpandedDecision | None = None
 
 
-def expanded_prompt_evidence(text: str, origin: str, area: str | None) -> str:
-    """Provide base context for Decisions that supply Jinja variables."""
-    return json.dumps(
-        {"request": text, "origin_room": area, "origin_instructions": origin},
-        ensure_ascii=False,
-    )
-
-
 def prompt_uses_decisions(prompt: str) -> bool:
     """Find reads of the decision mapping in Jinja expressions."""
     try:
@@ -146,11 +138,17 @@ async def async_prepare_expanded_prompt(
     questions: Questions,
     evaluate: Evaluator,
     render: Callable[[dict[str, str | float | None]], str],
+    *,
+    context_prompt: str = "",
+    history: Sequence[Mapping[str, object]] = (),
+    tools: Sequence[Mapping[str, object]] = (),
 ) -> str:
     """Resolve dependent Jinja variables before rendering the prompt once."""
     values = {}
     if questions and text.strip() and prompt_uses_decisions(prompt):
-        answers = await evaluate(expanded_prompt_evidence(text, origin, area), questions)
+        answers = await evaluate(
+            _evidence(text, context_prompt, origin, area, history, None, (), tools), questions
+        )
         values = decision_values(questions, answers)
     return render(values)
 
@@ -437,15 +435,17 @@ def _clarification(
 
 def _evidence(
     text: str, prompt: str, origin: str, area: str | None,
-    history: Sequence[Mapping[str, str]], pending: PendingExpandedDecision | None,
+    history: Sequence[Mapping[str, object]], pending: PendingExpandedDecision | None,
     numbers: Sequence[NumericCandidate],
+    tools: Sequence[Mapping[str, object]],
 ) -> str:
     evidence = {
         "request": text,
         "agent_prompt": prompt,
         "origin_instructions": origin,
         "origin_room": area,
-        "history": list(history)[-8:],
+        "history": list(history),
+        "tools": list(tools),
         "numeric_candidates": [
             {
                 "id": item.id, "value": item.value, "unit": item.unit,
@@ -475,7 +475,8 @@ async def async_route_expanded(
     origin: str,
     origin_area: str | None = None,
     language: str = "pt-BR",
-    history: Sequence[Mapping[str, str]] = (),
+    history: Sequence[Mapping[str, object]] = (),
+    tools: Sequence[Mapping[str, object]] = (),
     known_areas: Mapping[str, Sequence[str]] | None = None,
     triage_min_probability: float = DEFAULT_DECISIONS_TRIAGE_CONFIDENCE / 100,
     min_probability: float = DEFAULT_DECISIONS_MIN_CONFIDENCE / 100,
@@ -534,7 +535,7 @@ async def async_route_expanded(
                     available["light"] = options
                 else:
                     available.pop("light")
-    evidence = _evidence(text, prompt, origin, origin_area, history, pending, numbers)
+    evidence = _evidence(text, prompt, origin, origin_area, history, pending, numbers, tools)
     action = None
     value = None
     probability = None
@@ -557,7 +558,7 @@ async def async_route_expanded(
                 dict(entries[start:start + _MAX_GROUPS_PER_QUESTION])
                 | {FALLBACK_CHOICE: "Use the normal conversation agent."},
             )
-        triage_evidence = _evidence(text, prompt, origin, origin_area, history, None, ())
+        triage_evidence = _evidence(text, prompt, origin, origin_area, history, None, (), tools)
         first = await evaluate(triage_evidence, triage)
         result.calls = 1
         selected_groups = []
@@ -580,11 +581,8 @@ async def async_route_expanded(
             if group in custom:
                 question = custom[group]
                 options = {f"option_{i}": route for i, route in enumerate(question.routes, 1)}
-                action_evidence = evidence if question.include_context else _evidence(
-                    text, prompt, origin, origin_area, (), None, numbers
-                )
                 second = await evaluate(
-                    action_evidence, {ROUTE_QUESTION: route_question(question.instructions, options)}
+                    evidence, {ROUTE_QUESTION: route_question(question.instructions, options)}
                 )
                 answer = second.get(ROUTE_QUESTION)
                 key = accepted_choice(answer, min_probability)

@@ -114,6 +114,7 @@ from .const import (
     RECOMMENDED_CHAT_MODEL,
     RECOMMENDED_DECISION_MODEL,
 )
+from .conversation import _with_assist_snapshot
 from .conversation_routes import async_match_conversation_routes
 from .conversation_shortcuts import (
     ConversationShortcut,
@@ -140,6 +141,7 @@ from .decision_routes import (
 )
 from .decisions import async_evaluate_provider_questions, conversation_questions
 from .deepseek_audio import DEEPSEEK_STT_MODEL, DEEPSEEK_TTS_VOICES
+from .entity import _format_tool
 from .expanded_actions import (
     ExpandedAction,
     async_expanded_actions,
@@ -154,7 +156,7 @@ from .instructions import (
     async_origin_area_id,
     async_origin_instructions,
 )
-from .control_policy import OriginControlPolicy
+from .control_policy import OriginControlPolicy, ScopedControlAPI
 from .providers import (
     default_decision_model,
     is_deepseek,
@@ -960,6 +962,7 @@ async def _async_classify_preview(
     origin: str,
     inventory: str,
     *,
+    llm_context: llm.LLMContext,
     user_id: str,
     area_name: str | None,
     actions: tuple[ExpandedAction, ...],
@@ -1016,6 +1019,26 @@ async def _async_classify_preview(
 
     expanded_result: dict[str, Any] = {}
     if use_expanded:
+        api_ids = _llm_apis(options)
+        try:
+            if control_policy is not None:
+                api = ScopedControlAPI(hass, control_policy, llm.LLM_API_ASSIST in api_ids)
+                assist = await llm.async_get_authorized_api_instance(api, llm_context)
+            else:
+                assist = await llm.async_get_api(hass, api_ids, llm_context) if api_ids else None
+        except HomeAssistantError as err:
+            return {"status": "unavailable", "error": str(err)}
+        api_prompt = assist.api_prompt if assist else ""
+        assist_tools = assist.tools if assist else ()
+        context_parts = [api_prompt] if assist else []
+        if not any(tool.name.endswith("GetDateTime") for tool in assist_tools):
+            context_parts.append(async_conversation_instructions(
+                hass, llm.DATE_TIME_PROMPT, llm_context=llm_context,
+            ))
+        context_prompt = "\n" + "\n".join(context_parts)
+        if inventory:
+            context_prompt = _with_assist_snapshot(context_prompt, api_prompt, inventory)
+        tools = [_format_tool(tool, assist.custom_serializer) for tool in assist.tools] if assist else []
         prompt_settings = options.get(CONF_CONVERSATION_DECISIONS, {})
         try:
             questions = (conversation_questions(prompt_settings.get(CONF_DECISION_QUESTIONS, []))
@@ -1026,11 +1049,12 @@ async def _async_classify_preview(
         instructions = await async_prepare_expanded_prompt(
             text, options.get(CONF_PROMPT) or llm.DEFAULT_INSTRUCTIONS_PROMPT, origin,
             area_name, questions, evaluate, render_prompt,
+            context_prompt=context_prompt.removeprefix("\n"), tools=tools,
         )
         call_stage = "action"
         result = await async_route_expanded(
             text, shortcuts, routes, actions, evaluate,
-            prompt=instructions, origin=origin,
+            prompt=instructions + context_prompt, origin=origin, tools=tools,
             origin_area=area_name, language=hass.config.language,
             known_areas=async_expanded_area_names(hass),
             min_probability=min_confidence / 100,
@@ -1271,7 +1295,7 @@ async def _async_conversation_preview(
     elif needs_classification:
         result["decisions"] = await _async_classify_preview(
             hass, entry, options, classifiable, questions, text or "", origin,
-            inventory.text, user_id=user.id, area_name=area_name, actions=actions,
+            inventory.text, llm_context=context, user_id=user.id, area_name=area_name, actions=actions,
             render_prompt=render_prompt, control_policy=control_policy,
         )
     if rendered_instructions is None:
