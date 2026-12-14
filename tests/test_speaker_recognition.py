@@ -2,9 +2,10 @@
 
 import asyncio
 from base64 import b64encode
+import json
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
@@ -12,7 +13,7 @@ from homeassistant.components import conversation, stt
 
 from custom_components.hass_openai import speaker_enrollment, speaker_recognition
 from custom_components.hass_openai.const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
-from custom_components.hass_openai.conversation import _speaker_prompt
+from custom_components.hass_openai.conversation import OpenAIConversationEntity, _speaker_prompt
 
 _METADATA = stt.SpeechMetadata(
     "pt-BR", stt.AudioFormats.WAV, stt.AudioCodecs.PCM,
@@ -25,6 +26,38 @@ _CHUNKS = [b"\x00\x00" * 16000, _SPEECH, _SPEECH, _SPEECH]
 
 
 class SpeakerRecognitionTest(IsolatedAsyncioTestCase):
+    async def test_decisions_get_current_speaker_for_triage_and_action(self):
+        request = "Desliga meu aquecedor."
+        speaker = speaker_recognition.SpeakerRecognition(request, "cadu", "Cadu")
+        entity = SimpleNamespace(hass=None, entry=None, subentry=SimpleNamespace(data={}))
+        entity._async_get_decision_answers = OpenAIConversationEntity._async_get_decision_answers.__get__(entity)
+        evaluate = OpenAIConversationEntity._routing_evaluator(entity, None, .51, .51, speaker=speaker)
+        provider = SimpleNamespace()
+        caller = AsyncMock(return_value={})
+        with (
+            patch("custom_components.hass_openai.conversation.resolve_provider_entry", return_value=provider),
+            patch("custom_components.hass_openai.conversation.is_deepseek", return_value=False),
+            patch("custom_components.hass_openai.conversation.default_decision_model", return_value="decisions"),
+            patch("custom_components.hass_openai.conversation.async_evaluate_provider_questions", caller),
+        ):
+            for question in ("_hass_openai_triage", "_hass_openai_route"):
+                questions = {question: {"type": "choice", "instructions": "Choose the option."}}
+                await evaluate(json.dumps({
+                    "request": request, "origin_room": "Bedroom", "agent_prompt": "Device catalog",
+                }), questions)
+                _, _, evidence, actual = caller.await_args.args
+                self.assertEqual(json.loads(evidence), {
+                    "request": request, "recognized_speaker": "Cadu",
+                    "origin_room": "Bedroom", "agent_prompt": "Device catalog",
+                })
+                self.assertIn("first-person ownership", actual[question]["instructions"])
+                self.assertEqual(questions[question]["instructions"], "Choose the option.")
+
+            await entity._async_get_decision_answers(
+                request, questions, speaker=speaker_recognition.SpeakerRecognition(request),
+            )
+            self.assertEqual(caller.await_args.args[2], request)
+
     def test_provides_the_recognition_result_as_context_for_this_turn(self):
         recognized = speaker_recognition.SpeakerRecognition(_TEXT, "cadu", "Cadu")
         unknown = speaker_recognition.SpeakerRecognition(_TEXT)

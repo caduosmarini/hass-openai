@@ -16,6 +16,41 @@ from .const import CONF_DECISION_CHOICES, CONF_ORIGIN_TEXT
 from .providers import is_deepseek
 
 MAX_DECISIONS_QUESTIONS = 400
+_SPEAKER_EVIDENCE = (
+    "The top-level recognized_speaker field names the person recognized from the audio of "
+    "this request. Use that name to resolve first-person ownership (my, mine, meu, minha) "
+    "when the options or configured context associate the target with that person. "
+    "A recognized name can satisfy a named-person requirement for that possessive request "
+    "unless the rule specifically requires the name to be spoken aloud. Explicitly named targets "
+    "take precedence. Do not infer a match from a previous turn or relax other requirements. "
+)
+
+
+def with_recognized_speaker(
+    evidence: str,
+    questions: Mapping[str, ai_task.EvaluationQuestion],
+    *,
+    request: str,
+    name: str,
+) -> tuple[str, dict[str, ai_task.EvaluationQuestion]]:
+    """Attach verified current-turn speech context without rewriting the request."""
+    fields = {"request": request}
+    if evidence.strip() != request:
+        try:
+            context = json.loads(evidence)
+        except ValueError:
+            context = None
+        if isinstance(context, dict) and isinstance(context.get("request"), str) and (
+            context["request"].strip() == request
+        ):
+            fields = context
+        else:
+            fields["context"] = evidence
+    fields.pop("recognized_speaker", None)
+    return json.dumps({"recognized_speaker": name, **fields}, ensure_ascii=False), {
+        key: {**question, "instructions": _SPEAKER_EVIDENCE + question["instructions"]}
+        for key, question in questions.items()
+    }
 
 
 def decision_values(

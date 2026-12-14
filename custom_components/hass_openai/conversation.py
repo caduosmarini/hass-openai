@@ -61,6 +61,7 @@ from .decisions import (
     async_evaluate_provider_questions,
     conversation_questions,
     decision_values,
+    with_recognized_speaker,
 )
 from .entity import OpenAIBaseLLMEntity, _convert_content_to_param, _format_tool
 from .expanded_actions import (
@@ -331,6 +332,7 @@ class OpenAIConversationEntity(
                 llm_apis,
                 control_policy=control_policy,
                 trace=trace,
+                speaker=speaker,
             )
             if isinstance(response, ActionFailure):
                 failure = response
@@ -414,7 +416,7 @@ class OpenAIConversationEntity(
                 questions = self._decision_questions(question_rows) if evaluate else {}
                 instructions = await async_prepare_expanded_prompt(
                     user_input.text, prompt, decisions_origin, area, questions,
-                    partial(self._async_get_decision_answers, trace=trace),
+                    partial(self._async_get_decision_answers, trace=trace, speaker=speaker),
                     lambda values: self._render_instructions(
                         prompt, llm_context, values, user.name if user is not None else None
                     ),
@@ -427,6 +429,7 @@ class OpenAIConversationEntity(
                         core_prompt, decisions_origin, area,
                         expanded_settings.get(CONF_EXPANDED_DECISIONS_ROUND_TIES_UP, False),
                         trace, history=history, tools=tools, control_policy=control_policy,
+                        speaker=speaker,
                     )
                     if isinstance(response, ActionFailure):
                         failure = response
@@ -434,7 +437,9 @@ class OpenAIConversationEntity(
                         return self._record_direct_response(chat_log, response)
             elif render_per_turn:
                 if evaluate and decisions is None:
-                    decisions = await self._async_get_decisions(user_input.text, question_rows, trace)
+                    decisions = await self._async_get_decisions(
+                        user_input.text, question_rows, trace, speaker=speaker,
+                    )
                 instructions = self._render_instructions(
                     prompt, llm_context, decisions or {}, user.name if user is not None else None,
                 )
@@ -478,6 +483,7 @@ class OpenAIConversationEntity(
                 llm_apis,
                 trace,
                 control_policy=control_policy,
+                speaker=speaker,
             )
             if isinstance(response, ActionFailure):
                 failure = response
@@ -558,6 +564,7 @@ class OpenAIConversationEntity(
         history: Sequence[Mapping[str, object]],
         tools: Sequence[Mapping[str, object]],
         control_policy: OriginControlPolicy | None = None,
+        speaker: SpeakerRecognition | None = None,
     ) -> intent.IntentResponse | ActionFailure | None:
         """Gather eligible options and act only on an accepted selection."""
         device_id, user_id = user_input.device_id, user_input.context.user_id
@@ -574,7 +581,7 @@ class OpenAIConversationEntity(
         triage_minimum, action_minimum = self._shortcut_probabilities()
         result = await async_route_expanded(
             user_input.text, shortcuts, routes, actions,
-            self._routing_evaluator(trace, triage_minimum, action_minimum),
+            self._routing_evaluator(trace, triage_minimum, action_minimum, speaker=speaker),
             prompt=prompt, origin=origin, origin_area=area, history=history,
             tools=tools,
             known_areas=async_expanded_area_names(self.hass) if actions else None,
@@ -632,6 +639,7 @@ class OpenAIConversationEntity(
         trace: ConversationTrace | None = None,
         *,
         control_policy: OriginControlPolicy | None = None,
+        speaker: SpeakerRecognition | None = None,
     ) -> intent.IntentResponse | ActionFailure | None:
         """Classify against configured choices, then execute only the selected action."""
         try:
@@ -650,7 +658,7 @@ class OpenAIConversationEntity(
         result = await async_route_request(
             user_input.text,
             shortcuts,
-            self._routing_evaluator(trace, triage_probability, action_probability),
+            self._routing_evaluator(trace, triage_probability, action_probability, speaker=speaker),
             custom=routes,
             custom_evidence=evidence,
             shortcut_instructions=(
@@ -687,7 +695,8 @@ class OpenAIConversationEntity(
         trace.step("action", outcome=outcome)
 
     def _routing_evaluator(
-        self, trace: ConversationTrace | None, triage_minimum: float, action_minimum: float
+        self, trace: ConversationTrace | None, triage_minimum: float, action_minimum: float,
+        *, speaker: SpeakerRecognition | None = None,
     ) -> Callable[
         [str, Mapping[str, ai_task.EvaluationQuestion]],
         Awaitable[dict[str, ai_task.EvaluationAnswer]],
@@ -700,6 +709,7 @@ class OpenAIConversationEntity(
                 text, questions, skip_refusals=True, trace=trace,
                 call_kind="triage" if triage else "action",
                 minimum=triage_minimum if triage else action_minimum,
+                speaker=speaker,
             )
 
         return evaluate
@@ -722,14 +732,15 @@ class OpenAIConversationEntity(
             )
 
     async def _async_get_decisions(
-        self, text: str, rows: list[dict[str, str]], trace: ConversationTrace | None = None
+        self, text: str, rows: list[dict[str, str]], trace: ConversationTrace | None = None,
+        *, speaker: SpeakerRecognition | None = None,
     ) -> dict[str, str | float | None]:
         """Evaluate the current utterance and provide a value for each question."""
         if not text.strip():
             return {}
 
         questions = self._decision_questions(rows)
-        answers = await self._async_get_decision_answers(text, questions, trace=trace)
+        answers = await self._async_get_decision_answers(text, questions, trace=trace, speaker=speaker)
         return decision_values(questions, answers)
 
     def _decision_questions(
@@ -751,10 +762,15 @@ class OpenAIConversationEntity(
         trace: ConversationTrace | None = None,
         call_kind: str = "prompt",
         minimum: float | None = None,
+        speaker: SpeakerRecognition | None = None,
     ) -> dict[str, ai_task.EvaluationAnswer]:
         """Run one bounded Decisions batch for the utterance."""
         if not questions:
             return {}
+        if speaker is not None and speaker.name:
+            text, questions = with_recognized_speaker(
+                text, questions, request=speaker.text, name=speaker.name,
+            )
         answers = {}
         outcome = "unanswered"
         estimated = False
@@ -799,6 +815,7 @@ class OpenAIConversationEntity(
         *,
         control_policy: OriginControlPolicy | None = None,
         trace: ConversationTrace | None = None,
+        speaker: SpeakerRecognition | None = None,
     ) -> tuple[intent.IntentResponse | ActionFailure | None, dict[str, str | float | None] | None]:
         """Classify integrated routes and share their triage with prompt questions."""
         shortcuts = await async_classifiable_shortcuts(
@@ -824,7 +841,7 @@ class OpenAIConversationEntity(
         result = await async_route_request(
             user_input.text,
             shortcuts,
-            self._routing_evaluator(trace, triage_probability, action_probability),
+            self._routing_evaluator(trace, triage_probability, action_probability, speaker=speaker),
             prompt_questions=prompt_questions if combine_questions else None,
             shortcut_instructions=await self._async_shortcut_instructions(user_input),
             shortcut_area=async_origin_area_name(self.hass, user_input.device_id),
