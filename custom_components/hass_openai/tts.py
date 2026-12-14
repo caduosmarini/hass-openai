@@ -86,8 +86,9 @@ _REALTIME_READING_INSTRUCTIONS = (
 )
 # A period after a digit may be part of a decimal or an IP address in the next chunk.
 _READING_BOUNDARY = re.compile(
-    r"[.!?…][\"'”’\])]*\s+|(?:[!?…]|(?<!\d)\.)[\"'”’\])]*$|\n[ \t]*\n"
+    r"[.!?…][\"'”’\])]*\s+|(?:[!?…]|(?<!\d)\.)[\"'”’\])]*$"
 )
+_BLANK_LINE = re.compile(r"\r?\n[ \t]*\r?\n")
 _MIN_EARLY_READING_LENGTH = 24
 # https://api-docs.deepseek.com/guides/tts/
 _DEEPSEEK_LANGUAGES = (
@@ -514,7 +515,12 @@ async def _async_reading_passages(
     pending = ""
     async with aclosing(message):
         async for chunk in message:
-            pending += chunk
+            pending = (pending + chunk).lstrip()
+            if paragraph_end := _BLANK_LINE.search(pending):
+                yield pending[:paragraph_end.start()].rstrip()
+                pending = pending[paragraph_end.end():]
+                break
+
             boundary = max(
                 (match.end() for match in _READING_BOUNDARY.finditer(pending)),
                 default=0,

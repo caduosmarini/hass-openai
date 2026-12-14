@@ -75,6 +75,13 @@ PARALLEL_UPDATES = 0
 _LOGGER = logging.getLogger(__name__)
 _DECISIONS_TIMEOUT = 3
 _TURN_PROMPT_PLACEHOLDER = "__HASS_OPENAI_TURN_INSTRUCTIONS__"
+_VOICE_PROGRESS_INSTRUCTIONS = (
+    "If a Home Assistant tool is expected to take time, you may first say one short "
+    "sentence in the user's language about what you are about to do. End that public "
+    "text with two actual newline characters (a blank line), then call the tool in "
+    "the same turn. After the tool returns, give a short final reply based on its "
+    "result. For quick actions, skip the progress sentence and just report the result."
+)
 _CORE_ASSIST_CONTEXT = re.compile(
     rf"^{re.escape(DYNAMIC_CONTEXT_PROMPT)}\n"
     r"Static Context: An overview of the areas and the devices in this smart home:\n"
@@ -372,6 +379,8 @@ class OpenAIConversationEntity(
             trace.step("llm", outcome="started")
         if failure is not None:
             origin = "\n\n".join(filter(None, (origin, failure.model_context())))
+        if user_input.satellite_id and chat_log.llm_api and chat_log.llm_api.tools:
+            origin = "\n\n".join(filter(None, (origin, _VOICE_PROGRESS_INSTRUCTIONS)))
         try:
             await self._async_handle_chat_log(
                 chat_log,
