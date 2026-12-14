@@ -789,13 +789,17 @@ def _observed(state: State | None, plan: ExpandedActionPlan) -> tuple[ActionValu
 
 def _speech(plan: ExpandedActionPlan, confirmed: bool, language: str) -> str:
     action = plan.action
+    portuguese = language.casefold().partition("-")[0].partition("_")[0] == "pt"
+    if action.operation == "turn_on":
+        return f"Liguei {action.name}." if portuguese else f"I turned on {action.name}."
+    if action.operation == "turn_off":
+        return f"Desliguei {action.name}." if portuguese else f"I turned off {action.name}."
     if action.group in ("fan", "timer"):
         applied = plan.applied_value
         return fan_timer_speech(
             action.name, action.operation, applied if not isinstance(applied, tuple) else None,
             confirmed, language,
         )
-    portuguese = language.casefold().partition("-")[0].partition("_")[0] == "pt"
     value = plan.applied_value
     if isinstance(value, (int, float)) and action.parameter is not None:
         displayed = f"{value:g}"
@@ -826,8 +830,6 @@ def _speech(plan: ExpandedActionPlan, confirmed: bool, language: str) -> str:
         if confirmed and action.operation == "select_option":
             return f"Selecionei {action.option_label} em {action.name}."
         completed = {
-            "turn_on": "liguei",
-            "turn_off": "desliguei",
             "open_cover": "abertura solicitada",
             "close_cover": "fechamento solicitado",
             "stop_cover": "movimento interrompido",
