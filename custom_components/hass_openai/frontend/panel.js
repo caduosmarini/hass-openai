@@ -1288,14 +1288,12 @@ class HassOpenAIPanel extends HTMLElement {
     const request = {entry_id: profile.entryId, subentry_id: profile.id};
     const list = el("div", {"aria-live": "polite"});
     const retention = el("small");
-    const voiceRecording = ({id, at}, voiceName) => {
+    const voiceRecording = (command, label, voiceName, deletable = false) => {
       const message = el("div", {role: "status"});
-      const date = new Date(at);
-      const when = Number.isNaN(date.getTime()) ? at : HISTORY_DATE.format(date);
-      const command = {type: "hass_openai/panel/voice_recording", ...request, recording_id: id};
       const listen = el("button", {type: "button", "aria-label": `Ouvir amostra de ${voiceName}`,
         onclick: async () => {
-          listen.disabled = remove.disabled = true;
+          listen.disabled = true;
+          if (remove) remove.disabled = true;
           message.replaceChildren("Carregando áudio…");
           try {
             const {recording} = await this._hass.callWS(command);
@@ -1307,11 +1305,12 @@ class HassOpenAIPanel extends HTMLElement {
           } catch (error) {
             message.replaceChildren(formError(error, "Não consegui carregar esta gravação."));
           } finally {
-            listen.disabled = remove.disabled = false;
+            listen.disabled = false;
+            if (remove) remove.disabled = false;
           }
         }},
       "Ouvir");
-      const remove = el("button", {type: "button",
+      const remove = deletable ? el("button", {type: "button",
         onclick: async () => {
           if (!window.confirm("Apagar o áudio guardado para reprodução? O cadastro da voz conserva a amostra.")) return;
           listen.disabled = remove.disabled = true;
@@ -1324,9 +1323,60 @@ class HassOpenAIPanel extends HTMLElement {
             listen.disabled = remove.disabled = false;
           }
         }},
-      "Apagar áudio");
-      return el("li", {}, el("span", {}, when),
+      "Apagar áudio") : null;
+      return el("li", {}, el("span", {}, label),
         el("div", {class: "bar"}, listen, remove), message);
+    };
+    const enrolledVoice = (voice) => {
+      const command = {type: "hass_openai/panel/voice_samples", ...request, speaker_id: voice.id};
+      const samples = el("div", {"aria-live": "polite"});
+      const count = `${voice.samples} ${voice.samples === 1 ? "amostra" : "amostras"}`;
+      const recordings = voice.local_recordings ?? voice.recordings ?? [];
+      const local = recordings.length ? el("details", {class: "disclosure"},
+        el("summary", {}, "Cópias de áudio do painel"),
+        el("ul", {}, recordings.map(({id, at}) => {
+          const date = new Date(at);
+          return voiceRecording(
+            {type: "hass_openai/panel/voice_recording", ...request, recording_id: id},
+            Number.isNaN(date.getTime()) ? at : HISTORY_DATE.format(date), voice.name, true);
+        }))) : null;
+      const details = el("details", {class: "disclosure"},
+        el("summary", {}, voice.name, " · ", count),
+        Number.isInteger(voice.stored_recordings)
+          ? el("p", {}, voice.stored_recordings === 1
+            ? "1 gravação no identificador." : `${voice.stored_recordings} gravações no identificador.`) : null,
+        samples, local);
+      if (!voice.samples) return el("li", {}, details);
+      const loadSamples = async () => {
+        samples.replaceChildren("Carregando amostras…");
+        try {
+          const {samples: rows} = await this._hass.callWS(command);
+          if (!details.isConnected) return;
+          if (rows === null) {
+            samples.replaceChildren(
+              el("p", {}, "Atualize o Assist Speaker ID para ouvir as amostras guardadas no identificador."),
+              el("ul", {}, Array.from({length: voice.samples}, (_, index) =>
+                el("li", {}, `Amostra ${index + 1} · Reprodução indisponível nesta versão`))));
+          } else {
+            samples.replaceChildren(rows.length ? el("ul", {}, rows.map((sample) => {
+              const duration = sample.speech_seconds;
+              const label = [`Amostra ${sample.index + 1}`, Number.isFinite(duration)
+                ? `${duration.toLocaleString("pt-BR", {maximumFractionDigits: 1})} s de fala` : null]
+                .filter(Boolean).join(" · ");
+              return sample.has_audio
+                ? voiceRecording({...command, index: sample.index}, label, voice.name)
+                : el("li", {}, label, " · Sem áudio guardado");
+            })) : el("p", {}, "Nenhuma amostra cadastrada."));
+          }
+        } catch (error) {
+          samples.replaceChildren(el("p", {class: "failure"}, formError(error, "Erro ao carregar as amostras.")),
+            el("button", {type: "button", onclick: () => void loadSamples()}, "Tentar novamente"));
+        }
+      };
+      details.addEventListener("toggle", () => {
+        if (details.open && !samples.hasChildNodes()) void loadSamples();
+      });
+      return el("li", {}, details);
     };
     const load = async () => {
       try {
@@ -1334,11 +1384,7 @@ class HassOpenAIPanel extends HTMLElement {
         if (!list.isConnected) return;
         retention.textContent = Number.isInteger(playback_limit)
           ? `O painel conserva até ${playback_limit} gravações recentes para ouvir depois.` : "";
-        list.replaceChildren(voices.length ? el("ul", {}, voices.map((voice) =>
-          el("li", {}, el("details", {class: "disclosure"},
-            el("summary", {}, voice.name, ` · ${voice.samples} ${voice.samples === 1 ? "amostra" : "amostras"}`),
-            voice.recordings?.length ? el("ul", {}, voice.recordings.map((sample) =>
-              voiceRecording(sample, voice.name))) : el("p", {}, "Nenhum áudio disponível para reprodução.")))))
+        list.replaceChildren(voices.length ? el("ul", {}, voices.map(enrolledVoice))
           : el("p", {}, "Nenhuma voz cadastrada."));
       } catch (error) {
         list.replaceChildren(el("p", {class: "failure"}, formError(error, "Erro ao carregar as vozes.")),

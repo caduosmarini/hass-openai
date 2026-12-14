@@ -187,6 +187,8 @@ O reconhecimento é opcional no perfil de transcrição. Use um serviço [Assist
 
 Em **Vozes cadastradas**, abra o nome da pessoa e clique em **Ouvir** para reproduzir as novas gravações. O painel guarda até 40 gravações recentes em armazenamento privado. Remover esse áudio no painel libera a cópia de reprodução e mantém a amostra cadastrada no identificador. As amostras antigas continuam disponíveis para reconhecimento.
 
+Para listar e ouvir as gravações diretamente do Assist Speaker ID, o serviço precisa oferecer os endpoints de leitura de amostras. A extensão [recordings.patch](compat/assist-speaker-id/recordings.patch) foi preparada para o código upstream `fedbed51c61b8ce275b0dfb2741654a1c622f880` (configuração do add-on 0.4.0). Na árvore do add-on, aplique o patch com `git apply` antes de gerar a imagem. Os endpoints exigem o token já configurado e leem as amostras existentes de `speakers.json` e `recordings/` no volume de dados. A instalação precisa usar o volume com os cadastros que você quer consultar. Um add-on instalado com outro slug recebe um volume próprio.
+
 O serviço recebe até dois segundos de áudio a partir do início da fala, em paralelo à transcrição completa. O texto segue assim que a transcrição termina. Se o resultado ainda estiver pendente, a voz fica como desconhecida. A identificação acompanha apenas a solicitação atual e o nome pode personalizar a conversa. As amostras cadastradas ficam no serviço de identificação.
 
 ## Áudio com ElevenLabs

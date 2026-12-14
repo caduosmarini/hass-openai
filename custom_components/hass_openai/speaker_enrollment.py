@@ -19,6 +19,7 @@ from .const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
 
 MAX_SAMPLE_BYTES = 8 * 32000 + 44
 MAX_SAMPLE_BASE64 = 4 * ((MAX_SAMPLE_BYTES + 2) // 3)
+_MAX_PLAYBACK_BYTES = 10 * 1024 * 1024
 _ID = re.compile(r"[a-zA-Z0-9_-]{1,100}")
 _TIMEOUT = ClientTimeout(total=15)
 
@@ -52,6 +53,8 @@ async def _request(
     *,
     audio: bytes | None = None,
     name: str | None = None,
+    allow_missing: bool = False,
+    read_wav: bool = False,
 ) -> Any:
     try:
         endpoint = URL(options.get(CONF_SPEAKER_ID_URL, ""))
@@ -77,10 +80,29 @@ async def _request(
         ) as response:
             if response.status in {401, 403}:
                 raise ValueError("Confira o token do identificador no perfil de transcrição.")
+            if allow_missing and response.status in {404, 405, 501}:
+                return None
+            if read_wav and response.status == 404:
+                raise ValueError("Esta amostra está sem áudio no identificador.")
             if response.status == 400 and audio is not None:
                 raise ValueError("O identificador recusou a amostra. Grave um trecho mais longo e nítido.")
             if not 200 <= response.status < 300:
                 raise ValueError("O identificador rejeitou a operação.")
+            if read_wav:
+                if response.content_type not in {"audio/wav", "audio/x-wav", "audio/wave"}:
+                    raise ValueError("O identificador não retornou um arquivo WAV.")
+                payload = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    if len(payload) + len(chunk) > _MAX_PLAYBACK_BYTES:
+                        raise ValueError("O áudio excede o limite de 10 MiB.")
+                    payload.extend(chunk)
+                try:
+                    with wave.open(BytesIO(payload), "rb") as wav:
+                        if not wav.getnframes():
+                            raise ValueError
+                except (EOFError, ValueError, wave.Error) as err:
+                    raise ValueError("O identificador não retornou um arquivo WAV.") from err
+                return bytes(payload)
             try:
                 return await response.json()
             except (ValueError, ClientError) as err:
@@ -97,12 +119,58 @@ async def async_list_voices(
     if not isinstance(data, list):
         raise ValueError("O identificador retornou uma lista inválida.")
     return [
-        {"id": row["id"], "name": row["name"], "samples": row.get("samples", 0)}
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "samples": _sample_count(row.get("samples")) or 0,
+            "stored_recordings": _sample_count(row.get("recordings")),
+        }
         for row in data
         if isinstance(row, dict)
         and isinstance(row.get("id"), str) and _ID.fullmatch(row["id"])
         and isinstance(row.get("name"), str)
     ]
+
+
+def _sample_count(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+async def async_list_voice_samples(
+    hass: HomeAssistant, options: Mapping[str, Any], speaker_id: str,
+) -> list[dict[str, Any]] | None:
+    """Read sample metadata from an add-on with the playback extension."""
+    if not _ID.fullmatch(speaker_id):
+        raise ValueError("Identificador de voz inválido.")
+    data = await _request(hass, options, "GET", f"speakers/{speaker_id}/samples", allow_missing=True)
+    if data is None:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("samples"), list):
+        raise ValueError("O identificador retornou uma lista de amostras inválida.")
+    samples = {}
+    for row in data["samples"]:
+        if not isinstance(row, dict) or (index := _sample_count(row.get("index"))) is None:
+            raise ValueError("O identificador retornou uma amostra inválida.")
+        duration = row.get("speech_seconds")
+        samples[index] = {
+            "index": index,
+            "speech_seconds": (
+                duration
+                if type(duration) in (int, float) and 0 <= duration < 86400
+                else None
+            ),
+            "has_audio": row.get("has_audio") is True,
+        }
+    return [samples[index] for index in sorted(samples)]
+
+
+async def async_get_voice_sample_audio(
+    hass: HomeAssistant, options: Mapping[str, Any], speaker_id: str, index: int,
+) -> bytes:
+    """Read the WAV for one enrolled sample from the configured add-on."""
+    if not _ID.fullmatch(speaker_id) or _sample_count(index) is None:
+        raise ValueError("Identificador de amostra inválido.")
+    return await _request(hass, options, "GET", f"speakers/{speaker_id}/samples/{index}/audio", read_wav=True)
 
 
 async def async_enroll_voice(

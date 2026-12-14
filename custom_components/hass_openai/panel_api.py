@@ -1,6 +1,7 @@
 """Admin-only editing and local previews for the Hass OpenAI panel."""
 
 import asyncio
+from base64 import b64encode
 import json
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
@@ -172,7 +173,13 @@ from .relay_context import (
     estimate_text_tokens,
 )
 from .routing_choices import FALLBACK_CHOICE, TRIAGE_QUESTION, async_route_request
-from .speaker_enrollment import async_enroll_voice, async_list_voices, decode_sample
+from .speaker_enrollment import (
+    async_enroll_voice,
+    async_get_voice_sample_audio,
+    async_list_voice_samples,
+    async_list_voices,
+    decode_sample,
+)
 from .speaker_recordings import MAX_RECORDINGS, async_speaker_recordings, recording_scope
 from .speaker_recognition import (
     CONF_SPEAKER_HISTORY_SAMPLES,
@@ -946,8 +953,38 @@ async def _async_voices(
     except (HomeAssistantError, OSError, ValueError):
         recordings = {}
     for voice in voices:
-        voice["recordings"] = recordings.get(voice["id"], [])
+        voice["local_recordings"] = recordings.get(voice["id"], [])
     connection.send_result(msg["id"], {"voices": voices, "playback_limit": MAX_RECORDINGS})
+
+
+@websocket_api.websocket_command({
+    probatio.Required("type"): "hass_openai/panel/voice_samples",
+    **_VOICE_REQUEST,
+    probatio.Required("speaker_id"): str,
+    probatio.Optional("index"): int,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _async_voice_samples(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    profile = _async_get_profile(hass, msg)
+    if profile is None or profile[1].subentry_type != "stt":
+        connection.send_error(msg["id"], "not_found", "Perfil de transcrição indisponível.")
+        return
+    try:
+        if "index" in msg:
+            audio = await async_get_voice_sample_audio(
+                hass, profile[1].data, msg["speaker_id"], msg["index"]
+            )
+            result = {"recording": b64encode(audio).decode("ascii")}
+        else:
+            samples = await async_list_voice_samples(hass, profile[1].data, msg["speaker_id"])
+            result = {"samples": samples}
+    except ValueError as err:
+        connection.send_error(msg["id"], "speaker_error", str(err))
+        return
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({
@@ -1692,6 +1729,7 @@ def async_register_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _async_save)
     websocket_api.async_register_command(hass, _async_history)
     websocket_api.async_register_command(hass, _async_voices)
+    websocket_api.async_register_command(hass, _async_voice_samples)
     websocket_api.async_register_command(hass, _async_voice_recording)
     websocket_api.async_register_command(hass, _async_enroll_voice)
     websocket_api.async_register_command(hass, _async_preview)

@@ -1,0 +1,83 @@
+diff --git a/speaker_id/wyoming_speaker_id/http_api.py b/speaker_id/wyoming_speaker_id/http_api.py
+index 6e92339..5b26993 100644
+--- a/speaker_id/wyoming_speaker_id/http_api.py
++++ b/speaker_id/wyoming_speaker_id/http_api.py
+@@ -129,6 +129,30 @@ def build_app(service: SpeakerService, token: str | None) -> web.Application:
+             service.enrollment = None
+         return web.json_response(store.reset(speaker_id).summary())
+ 
++    @routes.get("/api/speakers/{id}/samples")
++    async def list_samples(request: web.Request):
++        if not token:
++            raise web.HTTPForbidden(text="configure an API token to access samples")
++        try:
++            samples = await asyncio.to_thread(store.list_samples, request.match_info["id"])
++        except KeyError as err:
++            raise web.HTTPNotFound(text="unknown speaker") from err
++        return web.json_response({"samples": samples}, headers={"Cache-Control": "no-store"})
++
++    @routes.get("/api/speakers/{id}/samples/{index:[0-9]+}/audio")
++    async def read_sample_audio(request: web.Request):
++        if not token:
++            raise web.HTTPForbidden(text="configure an API token to access sample audio")
++        try:
++            audio = await asyncio.to_thread(
++                store.read_sample_audio, request.match_info["id"],
++                int(request.match_info["index"]), MAX_WAV_BYTES,
++            )
++        except (KeyError, FileNotFoundError) as err:
++            raise web.HTTPNotFound(text="sample audio not found") from err
++        return web.Response(body=audio, content_type="audio/wav",
++                            headers={"Cache-Control": "no-store"})
++
+     @routes.post("/api/speakers/{id}/samples")
+     async def add_sample(request: web.Request) -> web.Response:
+         speaker_id = speaker_or_404(request)
+diff --git a/speaker_id/wyoming_speaker_id/speakers.py b/speaker_id/wyoming_speaker_id/speakers.py
+index 18ab42d..66eb325 100644
+--- a/speaker_id/wyoming_speaker_id/speakers.py
++++ b/speaker_id/wyoming_speaker_id/speakers.py
+@@ -235,6 +235,43 @@ class SpeakerStore:
+             self.save()
+             return speaker
+ 
++    def _sample_recording_path(self, speaker_id: str, sample: Sample) -> Path | None:
++        if not sample.recording or not SPEAKER_ID.fullmatch(speaker_id):
++            return None
++        root = self.recordings.resolve()
++        path = (root / speaker_id / sample.recording).resolve()
++        return path if path.is_relative_to(root) else None
++
++    def list_samples(self, speaker_id: str) -> list[dict[str, Any]]:
++        """List enrolled samples without exposing filenames or voiceprints."""
++        with self._lock:
++            return [
++                {
++                    "index": index,
++                    "speech_seconds": sample.seconds,
++                    "has_audio": bool(
++                        (path := self._sample_recording_path(speaker_id, sample))
++                        and path.is_file()
++                    ),
++                }
++                for index, sample in enumerate(self.speakers[speaker_id].samples)
++            ]
++
++    def read_sample_audio(self, speaker_id: str, index: int, max_bytes: int) -> bytes:
++        """Read one stored WAV, keeping sample indices stable during the read."""
++        with self._lock:
++            samples = self.speakers[speaker_id].samples
++            if not 0 <= index < len(samples):
++                raise FileNotFoundError
++            path = self._sample_recording_path(speaker_id, samples[index])
++            if path is None:
++                raise FileNotFoundError
++            with path.open("rb") as file:
++                audio = file.read(max_bytes + 1)
++            if len(audio) > max_bytes:
++                raise ValueError("sample recording exceeds playback limit")
++            return audio
++
+     def delete(self, speaker_id: str) -> bool:
+         """Forget a speaker: voiceprint, samples and recordings."""
+         with self._lock:
