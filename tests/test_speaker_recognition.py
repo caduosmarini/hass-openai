@@ -1,13 +1,17 @@
 """Regression tests for the optional speaker recognition side channel."""
 
 import asyncio
+from base64 import b64encode
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestServer
 from homeassistant.components import stt
 
-from custom_components.hass_openai import speaker_recognition
-from custom_components.hass_openai.const import CONF_SPEAKER_ID_URL
+from custom_components.hass_openai import speaker_enrollment, speaker_recognition
+from custom_components.hass_openai.const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
 
 _METADATA = stt.SpeechMetadata(
     "pt-BR", stt.AudioFormats.WAV, stt.AudioCodecs.PCM,
@@ -69,3 +73,61 @@ class SpeakerRecognitionTest(IsolatedAsyncioTestCase):
                 self.assertEqual((await self._transcribe(started)).text, _TEXT)
                 self.assertIsNone(speaker_recognition.take_speaker(_TEXT).name)
                 await cancelled.wait()
+
+    async def test_recent_sample_is_scoped_to_agent_and_expires(self):
+        hass = SimpleNamespace(data={})
+        agent = ("entry", "conversation")
+        profile = ("entry", "stt")
+        speaker = speaker_recognition.SpeakerRecognition(
+            _TEXT, pcm=_SPEECH, transcription_profile=profile
+        )
+        with patch.object(speaker_recognition, "async_call_later") as later:
+            key = speaker_recognition.remember_speaker_sample(hass, speaker, agent)
+            self.assertIsNone(speaker_recognition.get_speaker_sample(hass, key, ("entry", "other")))
+            source, audio = speaker_recognition.get_speaker_sample(hass, key, agent)
+            self.assertEqual(source, profile)
+            self.assertEqual(audio[44:], _SPEECH)
+            later.call_args.args[2](None)
+            self.assertIsNone(speaker_recognition.get_speaker_sample(hass, key, agent))
+
+    async def test_enrollment_reuses_existing_voice(self):
+        hass = SimpleNamespace(data={})
+        options = {CONF_SPEAKER_ID_URL: "http://speaker.local/api/identify"}
+        audio = speaker_recognition._wav_sample(_SPEECH)
+        with patch.object(speaker_enrollment, "_request") as request:
+            request.side_effect = [[{"id": "abc", "name": "Cadu", "samples": 1}], {}]
+            await speaker_enrollment.async_enroll_voice(hass, options, " cadu ", audio)
+            self.assertEqual(request.call_count, 2)
+            request.assert_awaited_with(hass, options, "POST", "speakers/abc/samples", audio=audio)
+
+    async def test_new_voice_sends_valid_wav_and_authentication(self):
+        hass = SimpleNamespace(data={})
+        audio = speaker_recognition._wav_sample(_SPEECH)
+        decoded = speaker_enrollment.decode_sample(b64encode(audio).decode())
+        paths = []
+
+        async def handle(request):
+            self.assertEqual(request.headers.get("Authorization"), "Bearer local-test")
+            paths.append(request.method)
+            if request.method == "GET":
+                return web.json_response([])
+            if request.method == "PUT":
+                self.assertEqual(await request.json(), {"name": "Cadu"})
+            if request.method == "POST":
+                self.assertEqual(request.content_type, "audio/wav")
+                self.assertEqual(await request.read(), audio)
+            return web.json_response({})
+
+        app = web.Application()
+        app.router.add_get("/api/speakers", handle)
+        app.router.add_put("/api/speakers/{speaker}", handle)
+        app.router.add_post("/api/speakers/{speaker}/samples", handle)
+        async with TestServer(app) as server, ClientSession() as session:
+            with patch.object(speaker_enrollment, "async_get_clientsession", return_value=session):
+                await speaker_enrollment.async_enroll_voice(
+                    hass, {
+                        CONF_SPEAKER_ID_URL: str(server.make_url("/api/identify")),
+                        CONF_SPEAKER_ID_TOKEN: "local-test",
+                    }, " Cadu ", decoded,
+                )
+        self.assertEqual(paths, ["GET", "PUT", "POST"])

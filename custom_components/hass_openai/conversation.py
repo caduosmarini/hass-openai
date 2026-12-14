@@ -76,7 +76,11 @@ from .instructions import (
 )
 from .providers import default_decision_model, is_deepseek, resolve_provider_entry
 from .routing_choices import TRIAGE_QUESTION, RoutingResult, async_route_request
-from .speaker_recognition import take_speaker
+from .speaker_recognition import (
+    CONF_SPEAKER_HISTORY_SAMPLES,
+    remember_speaker_sample,
+    take_speaker,
+)
 from .voice_profiles import async_voice_conversation_instructions
 
 PARALLEL_UPDATES = 0
@@ -198,7 +202,15 @@ class OpenAIConversationEntity(
     ) -> conversation.ConversationResult:
         speaker = take_speaker(user_input.text)
         if speaker is not None and trace:
-            trace.step("speaker", name=speaker.name, outcome="recognized" if speaker.name else "unknown")
+            sample = None
+            if self.subentry.data.get(CONF_SPEAKER_HISTORY_SAMPLES) is True:
+                sample = remember_speaker_sample(
+                    self.hass, speaker, (self.entry.entry_id, self.subentry.subentry_id)
+                )
+            trace.step(
+                "speaker", name=speaker.name, sample=sample,
+                outcome="recognized" if speaker.name else "unknown",
+            )
         options = self.subentry.data
         llm_context = user_input.as_llm_context(DOMAIN)
         decision_options = options.get(CONF_CONVERSATION_DECISIONS, {})

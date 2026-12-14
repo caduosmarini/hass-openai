@@ -52,6 +52,7 @@ from .assist_snapshot import AssistSnapshot, async_assist_snapshot_info
 from .const import (
     CONF_AREA_INSTRUCTIONS,
     CONF_CHAT_MODEL,
+    CONF_SPEAKER_ID_URL,
     CONF_CONVERSATION_DECISIONS,
     CONF_CONVERSATION_ROUTES,
     CONF_CONVERSATION_SHORTCUTS,
@@ -171,6 +172,13 @@ from .relay_context import (
     estimate_text_tokens,
 )
 from .routing_choices import FALLBACK_CHOICE, TRIAGE_QUESTION, async_route_request
+from .speaker_enrollment import async_enroll_voice, async_list_voices, decode_sample
+from .speaker_recognition import (
+    CONF_SPEAKER_HISTORY_SAMPLES,
+    clear_speaker_samples,
+    forget_speaker_sample,
+    get_speaker_sample,
+)
 from .voice_profiles import (
     async_voice_conversation_instructions,
     validate_voice_profiles,
@@ -307,6 +315,7 @@ _PROFILE_FIELDS = {
         CONF_DECISIONS_PROVIDER_ENTRY: _OPTIONAL_TEXT,
         CONF_DECISIONS_MODEL: _optional_model,
         CONF_HISTORY_LIMIT: _history_limit,
+        CONF_SPEAKER_HISTORY_SAMPLES: bool,
         CONF_DECISIONS_MIN_CONFIDENCE: _decisions_min_confidence,
         CONF_DECISIONS_TRIAGE_CONFIDENCE: _decisions_min_confidence,
         _DEVICE_CONTROL: _BOOL,
@@ -694,6 +703,7 @@ def _serialize_subentry(entry: ConfigEntry, subentry: ConfigSubentry) -> dict[st
         result["audio_provider"] = PROVIDER_ELEVENLABS if elevenlabs else "openai"
         if subentry_type == "stt":
             result["default_model"] = DEFAULT_ELEVENLABS_STT_MODEL if elevenlabs else DEFAULT_STT_MODEL
+            result["speaker_id_configured"] = bool(subentry.data.get(CONF_SPEAKER_ID_URL))
         else:
             result["default_model"] = DEFAULT_ELEVENLABS_TTS_MODEL if elevenlabs else DEFAULT_TTS_MODEL
     elif subentry_type == "ai_task_evaluate":
@@ -861,6 +871,10 @@ async def async_save_profile(
     """Persist settings validated by the shared panel schema."""
     previous_limit = history_limit(subentry.data)
     hass.config_entries.async_update_subentry(entry, subentry, data=settings)
+    if subentry.subentry_type == conversation.DOMAIN and (
+        not history_limit(settings) or not settings.get(CONF_SPEAKER_HISTORY_SAMPLES)
+    ):
+        clear_speaker_samples(hass, (entry.entry_id, subentry.subentry_id))
     if history_limit(settings) < previous_limit:
         history = async_conversation_history(hass, entry.entry_id, subentry.subentry_id)
         await history.async_prune()
@@ -884,7 +898,99 @@ async def _async_history(
         return
     entry, subentry = profile
     history = async_conversation_history(hass, entry.entry_id, subentry.subentry_id)
-    connection.send_result(msg["id"], await history.async_read())
+    data = await history.async_read()
+    agent = (entry.entry_id, subentry.subentry_id)
+    interactions = []
+    for item in data["interactions"]:
+        steps = [
+            {**step, "sample": None}
+            if step.get("sample") and (
+                not subentry.data.get(CONF_SPEAKER_HISTORY_SAMPLES)
+                or not get_speaker_sample(hass, step["sample"], agent)
+            ) else step
+            for step in item.get("steps", [])
+        ]
+        interactions.append({**item, "steps": steps})
+    connection.send_result(msg["id"], {**data, "interactions": interactions})
+
+
+_VOICE_REQUEST = {
+    probatio.Required("entry_id"): str,
+    probatio.Required("subentry_id"): str,
+}
+
+
+@websocket_api.websocket_command(
+    {probatio.Required("type"): "hass_openai/panel/voices", **_VOICE_REQUEST}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _async_voices(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    profile = _async_get_profile(hass, msg)
+    if profile is None or profile[1].subentry_type != "stt":
+        connection.send_error(msg["id"], "not_found", "Perfil de transcrição indisponível.")
+        return
+    try:
+        voices = await async_list_voices(hass, profile[1].data)
+    except ValueError as err:
+        connection.send_error(msg["id"], "speaker_error", str(err))
+        return
+    connection.send_result(msg["id"], {"voices": voices})
+
+
+@websocket_api.websocket_command({
+    probatio.Required("type"): "hass_openai/panel/enroll_voice",
+    **_VOICE_REQUEST,
+    probatio.Required("name"): str,
+    probatio.Optional("recording"): str,
+    probatio.Optional("sample"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _async_enroll_voice(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    profile = _async_get_profile(hass, msg)
+    if profile is None:
+        connection.send_error(msg["id"], "not_found", "Perfil indisponível.")
+        return
+    entry, subentry = profile
+    key = msg.get("sample")
+    in_progress = hass.data.setdefault("hass_openai_enrollment_in_progress", set())
+    claimed = False
+    try:
+        if key and "recording" not in msg and subentry.subentry_type == conversation.DOMAIN:
+            if (
+                not history_limit(subentry.data)
+                or not subentry.data.get(CONF_SPEAKER_HISTORY_SAMPLES)
+                or not (sample := get_speaker_sample(hass, key, (entry.entry_id, subentry.subentry_id)))
+            ):
+                raise ValueError("O trecho de voz expirou. Faça uma nova interação pelo Assist.")
+            if key in in_progress:
+                raise ValueError("Já estou cadastrando este trecho.")
+            in_progress.add(key)
+            claimed = True
+            (stt_entry, stt_subentry), audio = sample
+            profile = _async_get_profile(hass, {"entry_id": stt_entry, "subentry_id": stt_subentry})
+            if profile is None or profile[1].subentry_type != "stt":
+                raise ValueError("O perfil de transcrição deste pedido está indisponível.")
+            subentry = profile[1]
+        elif not key and "recording" in msg and subentry.subentry_type == "stt":
+            audio = decode_sample(msg["recording"])
+        else:
+            raise ValueError("Escolha uma interação recente ou grave uma amostra.")
+        await async_enroll_voice(hass, subentry.data, msg["name"], audio)
+        if key:
+            forget_speaker_sample(hass, key)
+    except ValueError as err:
+        connection.send_error(msg["id"], "speaker_error", str(err))
+        return
+    finally:
+        if claimed:
+            in_progress.discard(key)
+    connection.send_result(msg["id"])
 
 
 def _shortcut_display(route: ConversationShortcut) -> dict[str, Any]:
@@ -1530,6 +1636,8 @@ def async_register_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _async_get)
     websocket_api.async_register_command(hass, _async_save)
     websocket_api.async_register_command(hass, _async_history)
+    websocket_api.async_register_command(hass, _async_voices)
+    websocket_api.async_register_command(hass, _async_enroll_voice)
     websocket_api.async_register_command(hass, _async_preview)
     websocket_api.async_register_command(hass, _async_phrases)
     websocket_api.async_register_command(hass, _async_suggest_phrases)

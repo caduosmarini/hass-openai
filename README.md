@@ -181,7 +181,8 @@ O reconhecimento é opcional no perfil de transcrição. Use um serviço [Assist
 
 1. Nas opções do perfil de **Transcrição** do OpenAI Personalizado, informe a URL completa de identificação, por exemplo `http://192.168.1.50:10351/api/identify`. Preencha o token se o serviço exigir autenticação. Deixe a URL vazia para desativar.
 2. Use o perfil de transcrição e o **OpenAI Personalizado** como agente de conversa no mesmo pipeline do Assist. Para conferir também comandos simples no histórico da integração, desative **Preferir tratar comandos localmente** nesse pipeline de teste.
-3. Ative o histórico do agente e diga um comando usando um satélite ou outro cliente de voz que envie áudio PCM de 16 kHz, 16 bits, mono. Na aba **Histórico**, abra o pedido e confira a etapa **Identificação de voz**.
+3. No painel **OpenAI Personalizado**, selecione a configuração de **Transcrição** e, em **Modelos → Vozes cadastradas**, informe o nome, grave e confira uma amostra antes de cadastrar. Grave outras amostras com o mesmo nome para melhorar o reconhecimento.
+4. Para usar um pedido do Assist como amostra, ative o histórico do agente e a opção **Permitir cadastro de voz pelo histórico**. Após um novo pedido falado, atualize a aba **Histórico**, abra o pedido e clique em **Usar áudio deste pedido para cadastrar voz**. Os trechos ficam na memória por até 10 minutos. Registros anteriores à ativação da opção têm apenas texto. O add-on guarda as amostras que você cadastrar.
 
 O serviço recebe até dois segundos de áudio a partir do início da fala, em paralelo à transcrição completa. O texto segue assim que a transcrição termina. Se o resultado ainda estiver pendente, a voz fica como desconhecida. A identificação acompanha apenas a solicitação atual e o nome pode personalizar a conversa. As amostras cadastradas ficam no serviço de identificação.
 

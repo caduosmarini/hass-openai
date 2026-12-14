@@ -397,6 +397,49 @@ function region(title, help, ...content) {
     ...content);
 }
 
+async function voiceSampleBase64(blob) {
+  const context = new AudioContext();
+  let decoded;
+  try {
+    decoded = await context.decodeAudioData(await blob.arrayBuffer());
+  } finally {
+    await context.close();
+  }
+  const rate = 16000;
+  const frames = Math.min(8 * rate, Math.floor(decoded.duration * rate));
+  if (frames < rate) throw new Error("Grave pelo menos um segundo de fala.");
+  const offline = new OfflineAudioContext(1, frames, rate);
+  const source = offline.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offline.destination);
+  source.start();
+  const samples = (await offline.startRendering()).getChannelData(0);
+  const wave = new Uint8Array(44 + frames * 2);
+  const header = new DataView(wave.buffer);
+  const ascii = (offset, text) => wave.set(new TextEncoder().encode(text), offset);
+  ascii(0, "RIFF");
+  header.setUint32(4, wave.length - 8, true);
+  ascii(8, "WAVEfmt ");
+  header.setUint32(16, 16, true);
+  header.setUint16(20, 1, true);
+  header.setUint16(22, 1, true);
+  header.setUint32(24, rate, true);
+  header.setUint32(28, rate * 2, true);
+  header.setUint16(32, 2, true);
+  header.setUint16(34, 16, true);
+  ascii(36, "data");
+  header.setUint32(40, frames * 2, true);
+  for (let i = 0; i < frames; i++) {
+    const value = Math.max(-1, Math.min(1, samples[i]));
+    header.setInt16(44 + i * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+  }
+  let bytes = "";
+  for (let offset = 0; offset < wave.length; offset += 8192) {
+    bytes += String.fromCharCode(...wave.subarray(offset, offset + 8192));
+  }
+  return btoa(bytes);
+}
+
 function toggle(label, checked, change, help) {
   const input = el("input", {type: "checkbox", onchange: (event) => change(event.target.checked)});
   input.checked = Boolean(checked);
@@ -948,6 +991,7 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._stopSpeakerRecording?.();
     window.removeEventListener("beforeunload", this._beforeUnload);
   }
 
@@ -1049,6 +1093,7 @@ class HassOpenAIPanel extends HTMLElement {
   }
 
   _render() {
+    this._stopSpeakerRecording?.();
     ++this._previewSerial;
     ++this._actionCatalogSerial;
     this._previewArea = null;
@@ -1222,6 +1267,7 @@ class HassOpenAIPanel extends HTMLElement {
       });
     return [
       primary,
+      profile.type === "stt" ? this._speakerEnrollment(profile) : null,
       conversation ? feature("Decisions", "Conexão usada na triagem, na escolha das ações e nas perguntas do prompt.", {
         providerKey: "decisions_provider_entry", modelKey: "decisions_model",
         supports: supportsDecisions,
@@ -1232,6 +1278,125 @@ class HassOpenAIPanel extends HTMLElement {
       region("Conexões disponíveis", "Adicione ou edite conexões e chaves em Dispositivos e serviços.",
         el("a", {href: "/config/integrations/integration/hass_openai"}, "Gerenciar conexões")),
     ].filter(Boolean);
+  }
+
+  _speakerEnrollment(profile) {
+    if (!profile.speaker_id_configured) {
+      return region("Vozes cadastradas", "Configure o Assist Speaker ID no perfil de transcrição para cadastrar vozes.",
+        el("a", {href: "/config/integrations/integration/hass_openai"}, "Abrir a integração"));
+    }
+    const request = {entry_id: profile.entryId, subentry_id: profile.id};
+    const list = el("div", {"aria-live": "polite"});
+    const load = async () => {
+      try {
+        const {voices} = await this._hass.callWS({type: "hass_openai/panel/voices", ...request});
+        list.replaceChildren(voices.length ? el("ul", {}, voices.map((voice) =>
+          el("li", {}, voice.name, ` · ${voice.samples} ${voice.samples === 1 ? "amostra" : "amostras"}`)))
+          : el("p", {}, "Nenhuma voz cadastrada."));
+      } catch (error) {
+        list.replaceChildren(el("p", {class: "failure"}, formError(error, "Erro ao carregar as vozes.")),
+          el("button", {type: "button", onclick: () => void load()}, "Tentar novamente"));
+      }
+    };
+    const name = el("input", {type: "text", maxlength: 80, autocomplete: "off"});
+    const status = el("p", {role: "status"});
+    const preview = el("div", {});
+    let recording;
+    let stop;
+    const save = el("button", {type: "button", class: "primary", disabled: true, onclick: async () => {
+      if (!recording || !name.value.trim()) return;
+      save.disabled = record.disabled = true;
+      status.textContent = "Cadastrando a amostra…";
+      try {
+        await this._hass.callWS({type: "hass_openai/panel/enroll_voice", ...request,
+          name: name.value, recording});
+        recording = undefined;
+        preview.replaceChildren();
+        status.textContent = "Amostra cadastrada.";
+        await load();
+      } catch (error) {
+        status.textContent = formError(error, "Não foi possível cadastrar a amostra.");
+      } finally {
+        record.disabled = false;
+        syncSave();
+      }
+    }}, "Cadastrar amostra");
+    const syncSave = () => { save.disabled = !recording || !name.value.trim() || record.disabled; };
+    name.addEventListener("input", syncSave);
+    const record = el("button", {type: "button", onclick: async () => {
+      if (stop) {
+        stop();
+        return;
+      }
+      recording = undefined;
+      preview.replaceChildren();
+      record.disabled = true;
+      syncSave();
+      let stream;
+      try {
+        if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+          throw new Error("O microfone requer um navegador compatível e acesso por HTTPS.");
+        }
+        stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        if (!record.isConnected) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        const recorder = new MediaRecorder(stream);
+        const chunks = [];
+        let timer;
+        const release = () => {
+          clearTimeout(timer);
+          stream.getTracks().forEach((track) => track.stop());
+          stop = undefined;
+          if (this._stopSpeakerRecording === release) this._stopSpeakerRecording = null;
+        };
+        stop = () => { if (recorder.state === "recording") recorder.stop(); };
+        this._stopSpeakerRecording = release;
+        recorder.addEventListener("dataavailable", ({data}) => chunks.push(data));
+        recorder.addEventListener("error", () => {
+          release();
+          status.textContent = "Não consegui gravar o áudio.";
+          record.textContent = "Gravar amostra";
+          record.disabled = false;
+          syncSave();
+        }, {once: true});
+        recorder.addEventListener("stop", async () => {
+          release();
+          if (!record.isConnected) return;
+          record.disabled = true;
+          record.textContent = "Gravar novamente";
+          try {
+            recording = await voiceSampleBase64(new Blob(chunks, {type: recorder.mimeType}));
+            preview.replaceChildren(el("audio", {controls: true, src: `data:audio/wav;base64,${recording}`}));
+            status.textContent = "Confira a gravação e cadastre a amostra.";
+          } catch (error) {
+            status.textContent = formError(error, "Não foi possível ler a gravação.");
+          } finally {
+            record.disabled = false;
+            syncSave();
+          }
+        }, {once: true});
+        recorder.start();
+        timer = setTimeout(stop, 8000);
+        status.textContent = "Gravando… fale naturalmente.";
+        record.textContent = "Parar gravação";
+        record.disabled = false;
+      } catch (error) {
+        this._stopSpeakerRecording?.();
+        stream?.getTracks().forEach((track) => track.stop());
+        status.textContent = error?.name === "NotAllowedError"
+          ? "Autorize o microfone no navegador para gravar."
+          : formError(error, "Não consegui abrir o microfone.");
+        record.disabled = false;
+        syncSave();
+      }
+    }}, "Gravar amostra");
+    queueMicrotask(() => { if (list.isConnected) void load(); });
+    return region("Vozes cadastradas",
+      "Grave até 8 segundos. Use o mesmo nome para adicionar outras amostras à pessoa.",
+      list, field("Nome da pessoa", name),
+      el("div", {class: "bar"}, record, save), preview, status);
   }
 
   _voiceSettings() {
@@ -1924,6 +2089,9 @@ class HassOpenAIPanel extends HTMLElement {
         field("Interações a guardar", limit),
         el("small", {id: "history-limit-help"},
           "De 0 a 100. Reduzir o limite remove os registros excedentes. Salve com 0 para desativar e apagar o histórico.")),
+      toggle("Permitir cadastro de voz pelo histórico", this._draft.fields.speaker_history_samples,
+        (enabled) => this._update("speaker_history_samples", enabled),
+        "Com o histórico ativo, trechos de até 2 segundos ficam na memória por até 10 minutos. Salve para ativar."),
       el("div", {class: "history-header"}, el("h3", {}, "Interações recentes"), refresh),
       list)];
   }
@@ -1950,12 +2118,38 @@ class HassOpenAIPanel extends HTMLElement {
       el("div", {class: "history-details"},
         el("dl", {class: "history-answer"}, el("dt", {}, "Resposta"),
           el("dd", {}, item.response || "Sem resposta registrada.")),
+        this._historyVoiceSample(stages.find((step) => step.stage === "speaker" && step.sample)),
         stages.length ? el("div", {class: "history-trace"}, el("h3", {}, "Etapas"),
           el("div", {class: "history-columns", "aria-hidden": "true"},
             el("span", {}, "Evento"), el("span", {}, "Desde a anterior"), el("span", {}, "Desde o pedido")),
           el("ol", {class: "history-steps"}, stages.map((step, index) =>
             this._historyStep(step, index, stages[index - 1]?.elapsed_ms,
               step.stage === "decisions_call" ? ++callNumber : null, openCalls)))) : null));
+  }
+
+  _historyVoiceSample(step) {
+    if (!step) return null;
+    const profile = this._profile;
+    const details = el("details", {class: "disclosure settings-box"});
+    const name = el("input", {type: "text", maxlength: 80, autocomplete: "off"});
+    name.value = step.name ?? "";
+    const status = el("p", {role: "status"});
+    const save = el("button", {type: "button", class: "primary", disabled: !name.value.trim(), onclick: async () => {
+      save.disabled = name.disabled = true;
+      status.textContent = "Cadastrando o trecho…";
+      try {
+        await this._hass.callWS({type: "hass_openai/panel/enroll_voice", entry_id: profile.entryId,
+          subentry_id: profile.id, name: name.value, sample: step.sample});
+        details.replaceWith(el("p", {role: "status"}, "Amostra de voz cadastrada."));
+      } catch (error) {
+        status.textContent = formError(error, "Não foi possível cadastrar o trecho.");
+        save.disabled = name.disabled = false;
+      }
+    }}, "Cadastrar amostra");
+    name.addEventListener("input", () => { save.disabled = !name.value.trim(); });
+    details.append(el("summary", {}, "Usar áudio deste pedido para cadastrar voz"),
+      el("div", {class: "history-details"}, field("Nome da pessoa", name), save, status));
+    return details;
   }
 
   _historyStep(step, index, previous, callNumber, openCalls) {

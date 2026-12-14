@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from struct import iter_unpack
 from typing import Any
+from uuid import uuid4
 import wave
 
 from aiohttp import ClientError, ClientTimeout
@@ -15,6 +16,7 @@ from yarl import URL
 from homeassistant.components import stt
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
 
 from .const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
 
@@ -24,6 +26,10 @@ _MAX_BYTES = _RATE * 2 * 2
 _MIN_BYTES = _RATE  # Let the server reject undersized or low-confidence samples.
 _MIN_ENERGY = 150**2
 _IDENTIFY_TIMEOUT = ClientTimeout(total=2)
+_SAMPLES_KEY = "hass_openai_recent_speaker_samples"
+_MAX_RECENT_SAMPLES = 32
+_SAMPLE_TTL = 600
+CONF_SPEAKER_HISTORY_SAMPLES = "speaker_history_samples"
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +39,8 @@ class SpeakerRecognition:
     text: str
     speaker_id: str | None = None
     name: str | None = None
+    pcm: bytes | None = None
+    transcription_profile: tuple[str, str] | None = None
 
 
 # Assist processes STT and intent in the same pipeline task. No per-device cache.
@@ -56,20 +64,66 @@ def _supports_recognition(metadata: stt.SpeechMetadata) -> bool:
     )
 
 
-async def _identify(
-    hass: HomeAssistant, endpoint: URL, token: str, audio: bytes,
-) -> tuple[str, str] | None:
-    """Ask the configured enrollment service to compare the WAV prefix."""
+def _wav_sample(audio: bytes) -> bytes:
     buffer = BytesIO()
     with wave.open(buffer, "wb") as wav:
         wav.setparams((1, 2, _RATE, 0, "NONE", "not compressed"))
         wav.writeframes(audio)
+    return buffer.getvalue()
+
+
+def remember_speaker_sample(
+    hass: HomeAssistant, result: SpeakerRecognition, agent: tuple[str, str],
+) -> str | None:
+    """Hold a short sample in memory for manual enrollment."""
+    if not result.pcm or result.transcription_profile is None:
+        return None
+    samples = hass.data.setdefault(_SAMPLES_KEY, {})
+    if len(samples) >= _MAX_RECENT_SAMPLES:
+        forget_speaker_sample(hass, next(iter(samples)))
+    key = uuid4().hex
+
+    def expire(_now: Any) -> None:
+        samples.pop(key, None)
+
+    samples[key] = (
+        agent, result.transcription_profile, result.pcm,
+        async_call_later(hass, _SAMPLE_TTL, expire),
+    )
+    return key
+
+
+def get_speaker_sample(
+    hass: HomeAssistant, key: str, agent: tuple[str, str],
+) -> tuple[tuple[str, str], bytes] | None:
+    stored = hass.data.get(_SAMPLES_KEY, {}).get(key)
+    if stored and stored[0] == agent:
+        return stored[1], _wav_sample(stored[2])
+    return None
+
+
+def forget_speaker_sample(hass: HomeAssistant, key: str) -> None:
+    if stored := hass.data.get(_SAMPLES_KEY, {}).pop(key, None):
+        stored[3]()
+
+
+def clear_speaker_samples(hass: HomeAssistant, agent: tuple[str, str]) -> None:
+    samples = hass.data.get(_SAMPLES_KEY, {})
+    for key, stored in tuple(samples.items()):
+        if stored[0] == agent:
+            forget_speaker_sample(hass, key)
+
+
+async def _identify(
+    hass: HomeAssistant, endpoint: URL, token: str, audio: bytes,
+) -> tuple[str, str] | None:
+    """Ask the configured enrollment service to compare the WAV prefix."""
     headers = {"Content-Type": "audio/wav"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
         async with async_get_clientsession(hass).post(
-            endpoint, data=buffer.getvalue(), headers=headers,
+            endpoint, data=_wav_sample(audio), headers=headers,
             allow_redirects=False, timeout=_IDENTIFY_TIMEOUT,
         ) as response:
             if response.status != 200:
@@ -96,6 +150,7 @@ async def async_transcribe_with_speaker(
     metadata: stt.SpeechMetadata,
     stream: AsyncIterable[bytes],
     transcribe: Callable[[stt.SpeechMetadata, AsyncIterable[bytes]], Awaitable[stt.SpeechResult]],
+    *, profile: tuple[str, str] | None = None,
 ) -> stt.SpeechResult:
     """Copy an initial speech sample and never wait for recognition at STT completion."""
     _current.set(None)
@@ -111,9 +166,10 @@ async def async_transcribe_with_speaker(
         return await transcribe(metadata, stream)
     token = options.get(CONF_SPEAKER_ID_TOKEN) or ""
     pending: asyncio.Task[tuple[str, str] | None] | None = None
+    pcm: bytes | None = None
 
     async def sample() -> AsyncIterable[bytes]:
-        nonlocal pending
+        nonlocal pending, pcm
         prefix = bytearray()
         heard_speech = False
         async for chunk in stream:
@@ -129,17 +185,23 @@ async def async_transcribe_with_speaker(
                         offset += _FRAME_BYTES
                     del prefix[:offset]
                 if heard_speech and len(prefix) >= _MAX_BYTES:
-                    pending = asyncio.create_task(_identify(hass, endpoint, token, bytes(prefix[:_MAX_BYTES])))
+                    pcm = bytes(prefix[:_MAX_BYTES])
+                    pending = asyncio.create_task(_identify(hass, endpoint, token, pcm))
                     prefix.clear()
             yield chunk
         if pending is None and heard_speech and len(prefix) >= _MIN_BYTES:
-            pending = asyncio.create_task(_identify(hass, endpoint, token, bytes(prefix[:len(prefix) & ~1])))
+            pcm = bytes(prefix[:len(prefix) & ~1])
+            pending = asyncio.create_task(_identify(hass, endpoint, token, pcm))
 
     try:
         result = await transcribe(metadata, sample())
         if result.result == stt.SpeechResultState.SUCCESS and result.text:
             match = pending.result() if pending is not None and pending.done() else None
-            _current.set(SpeakerRecognition(result.text.strip(), *(match or (None, None))))
+            _current.set(SpeakerRecognition(
+                result.text.strip(), *(match or (None, None)),
+                pcm=pcm if profile and pcm and len(pcm) >= _RATE * 2 else None,
+                transcription_profile=profile,
+            ))
         return result
     finally:
         if pending is not None and not pending.done():

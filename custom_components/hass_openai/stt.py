@@ -272,7 +272,8 @@ class OpenAISTTEntity(AudioStreamSTTEntity, OpenAIBaseLLMEntity):
         self, metadata: stt.SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> stt.SpeechResult:
         return await async_transcribe_with_speaker(
-            self.hass, self.subentry.data, metadata, stream, self._async_transcribe_stream
+            self.hass, self.subentry.data, metadata, stream, self._async_transcribe_stream,
+            profile=(self.entry.entry_id, self.subentry.subentry_id),
         )
 
     async def _async_transcribe_stream(
@@ -398,7 +399,8 @@ class ElevenLabsSTTEntity(AudioStreamSTTEntity):
         self, metadata: stt.SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> stt.SpeechResult:
         return await async_transcribe_with_speaker(
-            self._hass, self._transcription_options, metadata, stream, self._async_transcribe_stream
+            self._hass, self._transcription_options, metadata, stream, self._async_transcribe_stream,
+            profile=(self._entry.entry_id, self._attr_unique_id),
         )
 
     async def _async_transcribe_stream(
