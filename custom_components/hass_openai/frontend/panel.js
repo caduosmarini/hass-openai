@@ -7,7 +7,7 @@
 const TABS = [
   ["models", "Modelos e provedores"],
   ["voice", "Perfis de voz"],
-  ["shortcuts", "Atalhos"],
+  ["shortcuts", "Rotas"],
   ["permissions", "Permissões"],
   ["prompts", "Prompts"],
   ["inventory", "Inventário e tokens"],
@@ -45,7 +45,7 @@ const HISTORY_TIME = new Intl.NumberFormat("pt-BR");
 const HISTORY_CALLS = {triage: "Triagem", action: "Escolha da ação", prompt: "Perguntas do prompt"};
 const HISTORY_STAGES = {
   received: "Pedido recebido",
-  exact: "Atalhos por frase exata",
+  exact: "Rotas por frase exata",
   decisions_call: "Chamada ao Decisions",
   triage: "Triagem do Decisions",
   decision: "Classificação do grupo",
@@ -909,6 +909,7 @@ class HassOpenAIPanel extends HTMLElement {
     this._openSections = new Map();
     this._profiles = [];
     this._previewSerial = 0;
+    this._actionCatalogSerial = 0;
     this._beforeUnload = (event) => {
       if (this._drafts && [...this._drafts.values()].some((item) => Object.keys(this._patch(item)).length)) {
         event.preventDefault();
@@ -977,6 +978,7 @@ class HassOpenAIPanel extends HTMLElement {
       this._providers = result.providers ?? [];
       const areas = result.areas ?? [];
       this._areaChoices = namedChoices(areas);
+      this._deviceAreas = new Map((result.devices ?? []).map(({id, area_id}) => [id, area_id]));
       this._deviceChoices = namedChoices(result.devices ?? [],
         new Map(areas.map(({id, name}) => [id, name])));
       this._entities = result.entities ?? [];
@@ -1045,7 +1047,9 @@ class HassOpenAIPanel extends HTMLElement {
 
   _render() {
     ++this._previewSerial;
+    ++this._actionCatalogSerial;
     this._previewArea = null;
+    this._actionCatalogArea = null;
     this._voiceSelector = null;
     this._invalidatePhraseCatalog = null;
     const profile = this._profile;
@@ -1291,9 +1295,9 @@ class HassOpenAIPanel extends HTMLElement {
   _update(key, value) {
     this._draft.fields[key] = value;
     this._invalidatePreview();
-    if (["conversation_shortcuts", "conversation_routes", "device_control", "origin_control_policy"].includes(key)) {
-      this._invalidatePhraseCatalog?.();
-    }
+    const affectsRoutes = ["conversation_shortcuts", "conversation_routes", "device_control", "origin_control_policy"].includes(key);
+    if (affectsRoutes) this._invalidatePhraseCatalog?.();
+    if (affectsRoutes || key === "expanded_decisions") this._invalidateActionCatalog();
     this._renderFooter();
   }
 
@@ -1301,6 +1305,13 @@ class HassOpenAIPanel extends HTMLElement {
     ++this._previewSerial;
     if (this._previewArea?.childElementCount) {
       this._previewArea.replaceChildren(el("p", {}, "Atualize a prévia para usar os novos valores."));
+    }
+  }
+
+  _invalidateActionCatalog() {
+    ++this._actionCatalogSerial;
+    if (this._actionCatalogArea?.childElementCount) {
+      this._actionCatalogArea.replaceChildren(el("p", {}, "Atualize a lista para ver as possibilidades desta origem."));
     }
   }
 
@@ -1574,7 +1585,11 @@ class HassOpenAIPanel extends HTMLElement {
   _shortcuts() {
     const key = "conversation_shortcuts";
     const settings = this._draft.fields[key] ?? {};
+    const expanded = this._draft.fields.expanded_decisions ?? {};
     const set = (fieldName, value) => this._update(key, {...this._draft.fields[key], [fieldName]: value});
+    const setExpanded = (fieldName, value) => this._update("expanded_decisions", {
+      ...this._draft.fields.expanded_decisions, [fieldName]: value,
+    });
     const confidence = (key, defaultValue) => {
       const input = el("input", {"data-decisions-confidence": true, type: "number",
         min: 1, max: 100, step: 1, required: true, oninput: () => {
@@ -1584,8 +1599,8 @@ class HassOpenAIPanel extends HTMLElement {
       return input;
     };
     return [
-      region("Atalhos de conversa",
-        "Frases exatas rodam direto. Quando a frase é diferente, o Decisions escolhe o grupo e avalia as opções dele se necessário.",
+      region("Rotas integradas",
+        "Hora, temperatura, cenas e mídia. Frases exatas passam pela mesma seleção das rotas personalizadas.",
         toggle("Ativar atalhos", settings.enabled, (value) => set("enabled", value)),
         toggle("Responder perguntas sobre a hora local", settings.local_time ?? true, (value) => set("local_time", value)),
         el("div", {class: "grid"},
@@ -1594,7 +1609,14 @@ class HassOpenAIPanel extends HTMLElement {
           field("Confiança mínima da ação (%)", confidence("decisions_min_confidence", 90),
             "Para confirmar uma ação, inclusive quando ela pode ser escolhida na primeira chamada.")),
         toggle("Controle de dispositivos", this._draft.fields.device_control,
-          (value) => this._update("device_control", value), "Permite executar atalhos de cena, de mídia e scripts.")),
+          (value) => this._update("device_control", value),
+          "Permite alterar entidades expostas ao Assist. As consultas do modo expandido usam a permissão de leitura.")),
+      this._section("Decisions expandido",
+        "Classifica ações e consultas conforme as capacidades de cada entidade. O Decisions confirma a ação, o alvo e o valor identificado na frase.",
+        toggle("Ativar neste agente", expanded.enabled, (value) => setExpanded("enabled", value)),
+        toggle("Arredondar empates para cima", expanded.round_ties_up,
+          (value) => setExpanded("round_ties_up", value),
+          "Quando o valor fica no meio de dois ajustes aceitos pelo aparelho, usa o maior.")),
       this._section("Temperatura",
         "Escolha qual sensor exposto ao Assist fornece a temperatura.",
         this._rows(key, "temperature_shortcuts", {
@@ -1703,12 +1725,16 @@ class HassOpenAIPanel extends HTMLElement {
           change("entity_id", entityId);
         }, {placeholder: "Selecione um script", required: true}),
         "Ative Controle de dispositivos acima e exponha o script ao Assist."));
-      if (action === "script" || action === "reply") actionFields.append(
-        editText(action === "script" ? "Resposta após executar (opcional)" : "Resposta fixa", reply,
+      const labels = {script: "Resposta após executar (opcional)", reply: "Resposta fixa", template: "Resposta Jinja"};
+      if (action in labels) actionFields.append(
+        editText(labels[action], reply,
           (value) => {
             reply = value || undefined;
             change("reply", reply);
-          }, {multiline: true, required: action === "reply"}));
+          }, {
+            multiline: true, required: action !== "script",
+            help: action === "template" ? "Exemplo: Agora são {{ now().strftime('%H:%M') }}. A variável language contém o idioma da conversa." : undefined,
+          }));
     };
     const changeAction = (action) => {
       change("action", action);
@@ -1727,7 +1753,7 @@ class HassOpenAIPanel extends HTMLElement {
       editText("Nome da opção", row.name, (value) => change("name", value), {required: true}),
       field("Ação", selectControl(row.action, [
         ["script", "Executar um script"], ["reply", "Responder com texto fixo"],
-        ["llm", "Encaminhar ao modelo principal"],
+        ["template", "Responder com template Jinja"], ["llm", "Encaminhar ao modelo principal"],
       ], changeAction, {required: true})),
       el("div", {class: "row-list"},
         editText("Quando escolher esta opção", row.instructions, (value) => change("instructions", value),
@@ -1752,6 +1778,7 @@ class HassOpenAIPanel extends HTMLElement {
       describe: (row) => {
         if (row.action === "script") return row.entity_id ? `Executar script · ${row.entity_id}` : "Executar script";
         if (row.action === "reply") return "Responder com texto fixo";
+        if (row.action === "template") return "Responder com template Jinja";
         return row.action === "llm" ? "Encaminhar ao modelo principal" : "";
       },
     };
@@ -1787,9 +1814,9 @@ class HassOpenAIPanel extends HTMLElement {
         el("summary", {}, el("div", {}, title, description)),
         el("div", {class: "row"}, renderQuestion(options, change, optionList, true)));
     }
-    return this._section("Decisões com ações",
+    return this._section("Rotas personalizadas",
       "A triagem escolhe uma pergunta disponível para a origem do pedido. O Decisions avalia apenas as opções dessa pergunta. Se nenhuma se aplicar, o agente responde normalmente.",
-      toggle("Ativar decisões com ações", options.enabled, (value) => set("enabled", value)),
+      toggle("Ativar rotas personalizadas", options.enabled, (value) => set("enabled", value)),
       legacyQuestion,
       this._rows(key, "questions", {
         title: "Pergunta do Decisions", fields: {}, boxed: true,
@@ -2028,12 +2055,38 @@ class HassOpenAIPanel extends HTMLElement {
     const device = this._previewDevice ?? (relay ? this._draft.fields.device_id : "") ?? "";
     const result = el("div", {class: "result", "aria-live": "polite"});
     this._previewArea = result;
-    return this._section(shortcuts ? "Testar uma frase" : "Estimativa de tokens",
-      shortcuts ? "O teste usa o rascunho, as instruções do agente e a origem selecionada para verificar atalhos locais ou consultar o Decisions. Nenhuma ação é executada."
+    const catalog = shortcuts ? el("div", {class: "result", "aria-live": "polite"}) : null;
+    this._actionCatalogArea = catalog;
+    const origin = el("div");
+    const renderOrigin = () => {
+      const area = shortcuts ? this._previewOriginArea : undefined;
+      const devices = area
+        ? this._deviceChoices.filter(([id]) => this._deviceAreas.get(id) === area)
+        : this._deviceChoices;
+      origin.replaceChildren(pickDevice("Dispositivo de origem para a prévia", this._previewDevice ?? device,
+        devices, (value) => {
+          this._previewDevice = value;
+          this._invalidatePreview();
+          this._invalidateActionCatalog();
+        }, "Sem dispositivo"));
+    };
+    renderOrigin();
+    const area = shortcuts ? pick("Cômodo de origem", this._previewOriginArea, this._areaChoices,
+      (value) => {
+        this._previewOriginArea = value;
+        if (value && this._deviceAreas.get(this._previewDevice) !== value) this._previewDevice = "";
+        renderOrigin();
+        this._invalidatePreview();
+        this._invalidateActionCatalog();
+      }, "Sem cômodo selecionado") : null;
+    return this._section(shortcuts ? "Possibilidades por cômodo e teste de frase" : "Estimativa de tokens",
+      shortcuts ? "Veja as ações da origem escolhida. Para incluir as permissões específicas de um satélite, selecione o dispositivo de origem. O teste usa o rascunho e consulta o Decisions quando necessário."
         : "A prévia usa o rascunho e estima um token a cada quatro caracteres. Ferramentas e mensagens da conversa podem aumentar o total.",
+      el("div", {class: "grid"}, area, origin),
+      shortcuts ? el("div", {class: "bar"}, el("button", {type: "button", onclick: () => void this._loadActionCatalog()},
+        "Ver possibilidades")) : null,
+      catalog,
       el("div", {class: "grid"},
-        pickDevice("Dispositivo de origem para a prévia", device, this._deviceChoices,
-          (value) => { this._previewDevice = value; this._invalidatePreview(); }, "Sem dispositivo"),
         shortcuts ? editText("Frase para teste", this._testText, (value) => {
           this._testText = value;
           this._invalidatePreview();
@@ -2051,19 +2104,100 @@ class HassOpenAIPanel extends HTMLElement {
       }, shortcuts ? "Testar frase" : "Calcular prévia")), result);
   }
 
-  async _preview(shortcuts) {
-    const confidence = this._content.querySelector("[data-decisions-confidence]:invalid");
-    if (shortcuts && confidence && !confidence.reportValidity()) return;
+  _previewRequest() {
     const profile = this._profile;
-    const serial = ++this._previewSerial;
-    const request = {
+    return {
       type: "hass_openai/panel/preview",
       entry_id: profile.entryId, subentry_id: profile.id, settings: this._patch(),
       device_id: this._previewDevice !== undefined
         ? (this._previewDevice || null)
         : (profile.type === "realtime_relay" ? (this._draft.fields.device_id || null) : null),
+      ...(profile.type === "conversation" && this._previewOriginArea
+        ? {area_id: this._previewOriginArea} : {}),
     };
-    if (shortcuts) request.text = this._testText;
+  }
+
+  async _loadActionCatalog() {
+    if (!this._actionCatalogArea) return;
+    const request = ++this._actionCatalogSerial;
+    const area = this._actionCatalogArea;
+    area.replaceChildren(el("p", {}, "Carregando possibilidades…"));
+    try {
+      const {action_catalog: catalog} = await this._hass.callWS({...this._previewRequest(), catalog: true});
+      if (request === this._actionCatalogSerial && area.isConnected) {
+        area.replaceChildren(this._actionCatalog(catalog));
+      }
+    } catch (error) {
+      if (request === this._actionCatalogSerial && area.isConnected) area.replaceChildren(
+        el("p", {class: "failure"}, formError(error, "Não foi possível listar as possibilidades.")));
+    }
+  }
+
+  _actionCatalog(catalog) {
+    if (!catalog) return el("p", {}, "Nenhuma possibilidade retornada.");
+    const {area_id: areaId, area_name: areaName, actions = [], routes = []} = catalog;
+    const groupActions = (items) => {
+      const grouped = new Map();
+      for (const item of items) {
+        const key = item.entity_id;
+        if (!grouped.has(key)) grouped.set(key, []);
+        grouped.get(key).push(item);
+      }
+      return el("ul", {}, [...grouped.values()].map((list) => {
+        const {name, group, area_name: roomName, entity_id: entityId} = list[0];
+        const category = {
+          light: "Iluminação", climate: "Climatização", cover: "Cortinas e persianas",
+          select: "Seletores", input_select: "Seletores", input_number: "Controles numéricos",
+          switch: "Controles liga/desliga", fan: "Ventiladores", sensor: "Sensores e estados",
+          timer: "Temporizadores",
+        }[group];
+        const hasSelectorOption = (item) => item.operation === "select_option" && item.option != null;
+        const selectorOptions = list.filter(hasSelectorOption);
+        return el("li", {}, el("strong", {}, name), el("small", {},
+          " · ", [category, roomName || "Sem cômodo", entityId].filter(Boolean).join(" · ")),
+        list.some((item) => item.requires_explicit_control)
+          ? el("small", {}, " · Nomeie este seletor no pedido") : null,
+        el("ul", {},
+          selectorOptions.length ? el("li", {}, "Selecionar opção · ",
+            selectorOptions.map((item) => item.option_label || item.option).join(", ")) : null,
+          list.filter((item) => !hasSelectorOption(item)).map((item) => el("li", {},
+            item.action_label || item.operation,
+            !item.action_label && item.option ? " · " + (item.option_label || item.option) : "",
+            item.read_only ? el("small", {}, " · Somente leitura") : null,
+            item.parameter ? [" · ", this._actionParameter(item.parameter, item)] : null))));
+      }));
+    };
+    const groupRoutes = (items) => el("ul", {}, items.map((item) => el("li", {},
+      item.group, item.group === item.name ? "" : " · " + item.name,
+      item.entity_id ? " · " + item.entity_id : "", item.option ? " → " + item.option : "")));
+    const nearby = areaId ? actions.filter((action) => action.area_id === areaId) : actions;
+    const elsewhere = areaId ? actions.filter((action) => action.area_id !== areaId) : [];
+    const scoped = routes.filter((route) => !route.global);
+    const global = routes.filter((route) => route.global);
+    return el("div", {}, el("h3", {}, areaName ? `Ações em ${areaName}` : "Ações dos aparelhos"),
+      !catalog.expanded_enabled ? el("p", {}, "Ative Decisions expandido para ver as ações compatíveis com os aparelhos e controles.")
+        : nearby.length ? groupActions(nearby) : el("p", {}, "Nenhum aparelho elegível nesta origem."),
+      scoped.length ? el("div", {}, el("h3", {}, "Rotas da origem"), groupRoutes(scoped)) : null,
+      global.length ? el("div", {}, el("h3", {}, "Rotas globais"), groupRoutes(global)) : null,
+      elsewhere.length ? el("details", {}, el("summary", {}, "Ações que podem ser pedidas em outros cômodos"),
+        groupActions(elsewhere)) : null);
+  }
+
+  _actionParameter(parameter, action) {
+    const unit = parameter.mode === "relative" && ["%", "percent"].includes(parameter.unit)
+      ? "p.p." : parameter.unit;
+    const range = typeof parameter.minimum === "number" && typeof parameter.maximum === "number"
+      ? `${this._actionValue(parameter.minimum, null)} a ${this._actionValue(parameter.maximum, unit, action)}` : "";
+    const step = typeof parameter.step === "number" ? `passo ${this._actionValue(parameter.step, unit, action)}` : "";
+    return [range, step].filter(Boolean).join(" · ");
+  }
+
+  async _preview(shortcuts) {
+    const confidence = this._content.querySelector("[data-decisions-confidence]:invalid");
+    if (shortcuts && confidence && !confidence.reportValidity()) return;
+    const serial = ++this._previewSerial;
+    const request = this._previewRequest();
+    if (shortcuts) request.text = this._testText ?? "";
     this._previewArea.replaceChildren(el("p", {}, shortcuts ? "Testando frase…" : "Calculando prévia…"));
     try {
       const response = await this._hass.callWS(request);
@@ -2085,9 +2219,19 @@ class HassOpenAIPanel extends HTMLElement {
     if (response.local_time_match) exact.unshift({name: "Hora local"});
     if (response.local_music_shortcut) exact.unshift(response.local_music_shortcut);
     const decision = response.decisions;
+    const parameter = decision?.selection?.parameter;
+    const requestedUnit = decision?.requested_unit ?? parameter?.unit;
+    const displayRequestedUnit = parameter?.mode === "relative" && ["%", "percent"].includes(requestedUnit)
+      ? "p.p." : requestedUnit;
+    const readOnly = decision?.selection?.read_only === true;
+    const selectionBlocked = decision?.status === "blocked" || decision?.selection?.blocked_by_origin_policy === true;
+    const observed = decision?.observed_label ?? (decision?.observed_value != null
+      ? this._actionValue(decision.observed_value, decision.observed_unit, decision.selection) : null);
     const outcome = {
-      selected: "Opção que seria aplicada",
+      selected: readOnly ? "Consulta que seria feita · Somente leitura" : "Opção que seria aplicada",
       blocked: "A ação seria bloqueada pelas permissões da origem.",
+      clarification: "O Assist pediria esclarecimento.",
+      invalid_action: "A ação selecionada não passou pela validação.",
       fallback: "Seguiria para a conversa normal.",
       no_options: "Nenhuma opção do Decisions se aplica à origem escolhida.",
       unavailable: decision?.error ?? "A conexão do Decisions está indisponível.",
@@ -2096,18 +2240,20 @@ class HassOpenAIPanel extends HTMLElement {
     const percent = new Intl.NumberFormat("pt-BR", {style: "percent", maximumFractionDigits: 3});
     const probability = typeof decision?.probability === "number" ? percent.format(decision.probability) : "";
     const calls = (decision?.call_details ?? []).map((call, index) => {
-      const title = call.stage === "triage" ? "Triagem" : `Escolha da ação · ${decision.group}`;
+      const title = {prompt: "Preparar prompt", triage: "Triagem"}[call.stage]
+        ?? ["Escolha da ação", decision.group].filter(Boolean).join(" · ");
       const error = {timeout: "Tempo limite atingido.", error: "Erro ao consultar o Decisions."}[call.status];
       return el("div", {}, el("h4", {}, `Chamada ${index + 1} · ${title}`), error ? el("p", {}, error) :
-        call.questions.map(({choice, options}) => {
+        call.questions.map(({name, choice, options, truth_probability: truthProbability}) => {
+          if (typeof truthProbability === "number") return el("p", {}, `${name} · ${percent.format(truthProbability)}`);
           const selected = options.find((option) => option.key === choice);
           const probability = selected?.probability;
-          const label = call.stage === "triage" ? decision.triage_choice : selected?.description;
-          const isTriage = call.stage === "triage";
+          const isTriage = call.stage === "triage" && name?.startsWith("_hass_openai_triage");
+          const label = isTriage ? selected?.label ?? decision.triage_choice : selected?.description;
           const minimum = isTriage ? decision.triage_confidence : decision.min_confidence;
-          const belowMinimum = choice && choice !== "continue_conversation" && typeof probability === "number"
+          const belowMinimum = call.stage !== "prompt" && choice && choice !== "continue_conversation" && typeof probability === "number"
             && probability < minimum / 100;
-          return el("div", {}, el("p", {}, choice ? ["Retorno · ", label || choice,
+          return el("div", {}, el("p", {}, choice ? [call.stage === "prompt" && name ? `${name} · ` : "Retorno · ", label || choice,
             typeof probability === "number" ? ` · ${percent.format(probability)}` : " · sem percentual"]
             : "Sem resposta válida para esta pergunta."),
           belowMinimum ? el("p", {}, `Abaixo do mínimo de ${minimum}% ${isTriage ? "da triagem" : "da ação"}.`) : null,
@@ -2136,7 +2282,37 @@ class HassOpenAIPanel extends HTMLElement {
         calls,
         el("p", {}, outcome ?? ""),
         decision.selection ? el("p", {}, decision.selection.name,
-          probability ? ` · ${probability}` : "", blocked(decision.selection)) : null) : null);
+          decision.selection.action_label ? " · " + decision.selection.action_label : "",
+          probability ? ` · ${probability}` : "", blocked(decision.selection)) : null,
+        decision.clarification ? el("p", {}, decision.clarification) : null,
+        decision.validation_error ? el("p", {class: "failure"}, decision.validation_error) : null,
+        readOnly && !selectionBlocked && observed != null ? el("p", {}, "Leitura atual · ", observed) : null,
+        !readOnly && !selectionBlocked && decision.applied_value != null
+          ? el("p", {}, decision.requested_value != null ? ["Valor confirmado · ",
+              this._actionValue(decision.requested_value, displayRequestedUnit, decision.selection),
+              " · "] : null, "Aplicaria ",
+            this._actionValue(decision.applied_value, parameter?.unit, decision.selection)) : null) : null);
+  }
+
+  _actionValue(value, unit, action) {
+    if (typeof value !== "number") {
+      return action?.option === value && action?.option_label ? action.option_label : String(value);
+    }
+    if (action?.group === "timer" && ["s", "seconds"].includes(unit) && Number.isSafeInteger(value) && value > 0) {
+      const hours = Math.floor(value / 3600);
+      const minutes = Math.floor(value / 60) % 60;
+      const seconds = value % 60;
+      return [hours ? `${hours} h` : "", minutes ? `${minutes} min` : "", seconds ? `${seconds} s` : ""]
+        .filter(Boolean).join(" ");
+    }
+    const number = new Intl.NumberFormat("pt-BR", {maximumFractionDigits: 3}).format(value);
+    const suffixes = {
+      "%": "%", percent: "%", "°C": " °C", celsius: " °C", "°F": " °F", fahrenheit: " °F",
+      "°": "°", degrees: "°", K: " K", kelvin: " K", "p.p.": " p.p.",
+      s: " s", seconds: " s", min: " min", minutes: " min", h: " h", hours: " h",
+    };
+    const suffix = Object.hasOwn(suffixes, unit) ? suffixes[unit] : unit ? ` ${unit}` : "";
+    return number + suffix;
   }
 
   _previewTokens(data) {

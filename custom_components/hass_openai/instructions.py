@@ -65,17 +65,22 @@ def async_origin_area_name(hass: HomeAssistant, device_id: str | None) -> str | 
 
 @callback
 def async_origin_instructions(
-    hass: HomeAssistant, options: Mapping[str, Any], device_id: str | None
+    hass: HomeAssistant,
+    options: Mapping[str, Any],
+    device_id: str | None,
+    *,
+    area_id: str | None = None,
 ) -> str:
     """Return matching area instructions followed by device instructions."""
-    if not device_id:
+    if not device_id and not area_id:
         return ""
 
     area_rules = options.get(CONF_AREA_INSTRUCTIONS, {}).get(CONF_ORIGIN_RULES, [])
     device_rules = options.get(CONF_DEVICE_INSTRUCTIONS, {}).get(
         CONF_ORIGIN_RULES, []
     )
-    area_id = async_origin_area_id(hass, device_id) if area_rules else None
+    if area_rules and area_id is None:
+        area_id = async_origin_area_id(hass, device_id)
 
     area_instructions = [
         rule[CONF_ORIGIN_TEXT].strip()

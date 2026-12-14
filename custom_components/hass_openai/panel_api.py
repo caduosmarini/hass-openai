@@ -3,7 +3,7 @@
 import asyncio
 import json
 from collections import defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from hmac import digest
@@ -47,6 +47,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import llm, service, template
 from openai import APIError
 
+from .action_failure import ActionFailure
 from .assist_snapshot import AssistSnapshot, async_assist_snapshot_info
 from .const import (
     CONF_AREA_INSTRUCTIONS,
@@ -63,6 +64,8 @@ from .const import (
     CONF_DECISIONS_TRIAGE_CONFIDENCE,
     CONF_DEVICE_INSTRUCTIONS,
     CONF_ELEVENLABS_API_KEY,
+    CONF_EXPANDED_DECISIONS,
+    CONF_EXPANDED_DECISIONS_ROUND_TIES_UP,
     CONF_MUSIC_STOP_SHORTCUTS,
     CONF_ORIGIN_CONTROL_POLICY,
     CONF_ORIGIN_RULES,
@@ -111,17 +114,16 @@ from .const import (
     RECOMMENDED_CHAT_MODEL,
     RECOMMENDED_DECISION_MODEL,
 )
+from .conversation_routes import async_match_conversation_routes
 from .conversation_shortcuts import (
     ConversationShortcut,
     ShortcutPhrases,
     async_classifiable_shortcuts,
     async_eligible_shortcuts,
-    async_music_shortcut,
     async_shortcut_phrase_catalog,
     conversation_shortcuts,
-    exact_shortcuts,
-    matches_local_time,
     normalize_shortcut_sentence,
+    scene_selector_ids,
     supports_music_shortcuts,
 )
 from .conversation_history import (
@@ -131,17 +133,24 @@ from .conversation_history import (
     history_limit,
 )
 from .decision_routes import (
+    DecisionQuestion,
     DecisionRoute,
     async_eligible_decision_questions,
     decision_route_questions,
-    exact_decision_routes,
 )
 from .decisions import async_evaluate_provider_questions, conversation_questions
 from .deepseek_audio import DEEPSEEK_STT_MODEL, DEEPSEEK_TTS_VOICES
+from .expanded_actions import (
+    ExpandedAction,
+    async_expanded_actions,
+    async_expanded_area_names,
+    async_plan_expanded_action,
+    expanded_action_display,
+)
+from .expanded_routing import async_prepare_expanded_prompt, async_route_expanded
 from .instructions import (
     async_conversation_instructions,
     async_origin_area_id,
-    async_origin_area_name,
     async_origin_instructions,
 )
 from .control_policy import OriginControlPolicy
@@ -278,7 +287,7 @@ _DECISION_OPTIONS = _Rows(
     {
         CONF_NAME: _TEXT,
         CONF_ORIGIN_TEXT: _TEXT,
-        CONF_ACTION: probatio.Schema(probatio.In((_SCRIPT, "reply", "llm"))),
+        CONF_ACTION: probatio.Schema(probatio.In((_SCRIPT, "reply", "template", "llm"))),
         CONF_ENTITY_ID: _OPTIONAL_TEXT,
         "reply": _OPTIONAL_TEXT,
         CONF_SHORTCUT_SENTENCES: _TEXT,
@@ -311,6 +320,10 @@ _PROFILE_FIELDS = {
                 (CONF_NAME,),
                 (CONF_NAME, CONF_ORIGIN_TEXT),
             ),
+        },
+        CONF_EXPANDED_DECISIONS: {
+            CONF_DECISIONS_ENABLED: _BOOL,
+            CONF_EXPANDED_DECISIONS_ROUND_TIES_UP: _BOOL,
         },
         CONF_CONVERSATION_SHORTCUTS: {
             CONF_SHORTCUTS_ENABLED: _BOOL,
@@ -881,21 +894,80 @@ def _shortcut_display(route: ConversationShortcut) -> dict[str, Any]:
     }
 
 
+def _describe_preview_route(
+    hass: HomeAssistant,
+    route: ConversationShortcut | DecisionRoute,
+    control_policy: OriginControlPolicy | None,
+) -> dict[str, Any]:
+    item = (
+        _shortcut_display(route)
+        if isinstance(route, ConversationShortcut)
+        else {"name": route.name, "kind": route.action, "entity_id": route.entity_id}
+    )
+    if control_policy is not None and (
+        item["kind"] == "script"
+        or (
+            item["kind"] in {"music", "scene"}
+            and not control_policy.allows_direct(hass, item["entity_id"])
+        )
+    ):
+        item["blocked_by_origin_policy"] = True
+    return item
+
+
+def _origin_route_catalog(
+    hass: HomeAssistant,
+    shortcuts: tuple[ConversationShortcut, ...],
+    routes: tuple[DecisionQuestion, ...],
+    control_policy: OriginControlPolicy | None,
+) -> list[dict[str, Any]]:
+    """Describe the configured options that actually enter routing at this origin."""
+    builtin_groups = {
+        "time": "Hora local", "temperature": "Temperatura", "scene": "Cenas", "music": "Mídia",
+    }
+    return [
+        *(
+            {
+                **_describe_preview_route(hass, route, control_policy),
+                "group": builtin_groups.get(route.kind, route.kind),
+                "global": route.kind != "music" and not route.has_origin_filter,
+            }
+            for route in shortcuts
+        ),
+        *(
+            {
+                **_describe_preview_route(hass, route, control_policy),
+                "group": question.name,
+                "global": not (
+                    route.source_areas or route.source_devices
+                    or question.source_areas or question.source_devices
+                ),
+            }
+            for question in routes
+            for route in question.routes
+        ),
+    ]
+
+
 async def _async_classify_preview(
     hass: HomeAssistant,
     entry: ConfigEntry,
     options: dict[str, Any],
     shortcuts: tuple[ConversationShortcut, ...],
-    device_id: str | None,
+    routes: tuple[DecisionQuestion, ...],
     text: str,
-    instructions: str,
     origin: str,
     inventory: str,
-    control_policy: OriginControlPolicy | None = None,
+    *,
+    user_id: str,
+    area_name: str | None,
+    actions: tuple[ExpandedAction, ...],
+    render_prompt: Callable[[Mapping[str, str | float | None]], str],
+    control_policy: OriginControlPolicy | None,
 ) -> dict[str, Any]:
-    settings = options.get(CONF_CONVERSATION_ROUTES, {})
-    routes = async_eligible_decision_questions(hass, settings, device_id, _llm_apis(options))
-    if not routes and not shortcuts:
+    expanded = options.get(CONF_EXPANDED_DECISIONS, {})
+    use_expanded = expanded.get(CONF_DECISIONS_ENABLED, False)
+    if not use_expanded and not routes and not shortcuts:
         return {"status": "no_options"}
     try:
         provider = resolve_provider_entry(hass, entry, options, "decisions")
@@ -904,22 +976,12 @@ async def _async_classify_preview(
     if getattr(provider, "runtime_data", None) is None:
         return {"status": "unavailable"}
     estimated = is_deepseek(provider)
-    evidence = text
-    if any(question.include_context for question in routes):
-        evidence = json.dumps(
-            {
-                "agent_prompt": "\n\n".join(filter(None, (instructions, inventory))),
-                "origin_instructions": origin,
-                "history": [],
-                "request": text,
-            },
-            ensure_ascii=False,
-        )
     min_confidence = options.get(CONF_DECISIONS_MIN_CONFIDENCE, DEFAULT_DECISIONS_MIN_CONFIDENCE)
     triage_confidence = options.get(
         CONF_DECISIONS_TRIAGE_CONFIDENCE, DEFAULT_DECISIONS_TRIAGE_CONFIDENCE
     )
     calls = []
+    call_stage = "action"
 
     async def evaluate(
         input_text: str, questions: Mapping[str, ai_task.EvaluationQuestion]
@@ -942,45 +1004,104 @@ async def _async_classify_preview(
         if status == "answered" and not answers:
             status = "unanswered"
         calls.append({
-            "stage": "triage" if TRIAGE_QUESTION in questions else "action",
+            "stage": "triage" if TRIAGE_QUESTION in questions else call_stage,
             "status": status,
             "questions": [
-                _preview_decision_answer(question, answers.get(key))
+                {"name": key, **_preview_decision_answer(question, answers.get(key))}
                 for key, question in questions.items()
             ],
         })
         return answers
 
-    result = await async_route_request(
-        text, shortcuts, evaluate, custom=routes,
-        custom_evidence=evidence,
-        shortcut_instructions="\n\n".join(filter(None, (instructions, origin))),
-        shortcut_area=async_origin_area_name(hass, device_id) if shortcuts else None,
-        min_probability=min_confidence / 100,
-        triage_min_probability=triage_confidence / 100,
-    )
-    if calls:
-        for option in calls[0]["questions"][0]["options"]:
-            option["label"] = result.triage_labels.get(option["key"], option["key"])
+    expanded_result: dict[str, Any] = {}
+    if use_expanded:
+        prompt_settings = options.get(CONF_CONVERSATION_DECISIONS, {})
+        try:
+            questions = (conversation_questions(prompt_settings.get(CONF_DECISION_QUESTIONS, []))
+                         if prompt_settings.get(CONF_DECISIONS_ENABLED) else {})
+        except ValueError:
+            questions = {}
+        call_stage = "prompt"
+        instructions = await async_prepare_expanded_prompt(
+            text, options.get(CONF_PROMPT) or llm.DEFAULT_INSTRUCTIONS_PROMPT, origin,
+            area_name, questions, evaluate, render_prompt,
+        )
+        call_stage = "action"
+        result = await async_route_expanded(
+            text, shortcuts, routes, actions, evaluate,
+            prompt=instructions, origin=origin,
+            origin_area=area_name, language=hass.config.language,
+            known_areas=async_expanded_area_names(hass),
+            min_probability=min_confidence / 100,
+            triage_min_probability=triage_confidence / 100,
+        )
+        if result.clarification:
+            expanded_result["clarification"] = result.clarification
+        if result.action is not None:
+            value = result.value
+            plan = await async_plan_expanded_action(
+                hass, result.action, user_id=user_id,
+                value=value.value if value else None, unit=value.unit if value else None,
+                round_ties_up=expanded.get(CONF_EXPANDED_DECISIONS_ROUND_TIES_UP, False),
+                control_policy=control_policy,
+            )
+            if isinstance(plan, ActionFailure):
+                expanded_result["validation_error"] = plan.reason
+            else:
+                expanded_result["requested_value"] = plan.requested_value
+                expanded_result["requested_unit"] = plan.requested_unit
+                expanded_result["applied_value"] = plan.applied_value
+                if result.action.read_only:
+                    expanded_result["observed_value"] = plan.observed_value
+                    expanded_result["observed_unit"] = plan.observed_unit
+                    expanded_result["observed_label"] = plan.observed_label
+    else:
+        instructions = render_prompt({})
+        evidence = text
+        if any(question.include_context for question in routes):
+            evidence = json.dumps(
+                {
+                    "agent_prompt": "\n\n".join(filter(None, (instructions, inventory))),
+                    "origin_instructions": origin,
+                    "history": [],
+                    "request": text,
+                },
+                ensure_ascii=False,
+            )
+        result = await async_route_request(
+            text, shortcuts, evaluate, custom=routes,
+            custom_evidence=evidence,
+            shortcut_instructions="\n\n".join(filter(None, (instructions, origin))),
+            shortcut_area=area_name if shortcuts else None,
+            min_probability=min_confidence / 100,
+            triage_min_probability=triage_confidence / 100,
+        )
+    for call in calls:
+        if call["stage"] == "triage":
+            for question in call["questions"]:
+                if not question["name"].startswith(TRIAGE_QUESTION):
+                    continue
+                for option in question["options"]:
+                    option["label"] = result.triage_labels.get(option["key"], option["key"])
     route = result.route
     status = "error" if any(call["status"] in {"error", "timeout"} for call in calls) else "fallback"
     selection = None
     if isinstance(route, DecisionRoute):
-        selection = {"name": route.name, "kind": route.action, "entity_id": route.entity_id}
+        selection = _describe_preview_route(hass, route, control_policy)
         if route.action != "llm":
             status = "selected"
     elif isinstance(route, ConversationShortcut):
-        selection = _shortcut_display(route)
+        selection = _describe_preview_route(hass, route, control_policy)
         status = "selected"
-    if control_policy is not None and selection is not None and (
-        selection["kind"] == "script"
-        or (
-            selection["kind"] in {"music", "scene"}
-            and not control_policy.allows_direct(hass, selection["entity_id"])
-        )
-    ):
-        selection["blocked_by_origin_policy"] = True
+    if selection is not None and selection.get("blocked_by_origin_policy"):
         status = "blocked"
+    if use_expanded and result.action is not None:
+        selection = expanded_action_display(result.action)
+        status = "invalid_action" if "validation_error" in expanded_result else "selected"
+    elif "clarification" in expanded_result:
+        status = "clarification"
+    elif not routes and not shortcuts and not actions and status == "fallback":
+        status = "no_options"
     return {
         "status": status,
         "selection": selection,
@@ -989,12 +1110,13 @@ async def _async_classify_preview(
         "group_probability": result.group_probability,
         "triage_choice": result.triage_choice,
         "triage_probability": result.triage_probability,
-        "calls": result.calls,
+        "calls": len(calls),
         "call_details": calls,
         "estimated_confidence": estimated,
         "eligible_questions": [question.name for question in routes],
         "min_confidence": min_confidence,
         "triage_confidence": triage_confidence,
+        **expanded_result,
     }
 
 
@@ -1002,6 +1124,8 @@ def _preview_decision_answer(
     question: ai_task.EvaluationQuestion, answer: ai_task.EvaluationAnswer | None
 ) -> dict[str, Any]:
     """Describe the returned choices without including the full prompt."""
+    if question["type"] == "noul" and isinstance(answer, ai_task.NoulAnswer):
+        return {"choice": None, "options": [], "truth_probability": answer.noul}
     if question["type"] != "choice" or not isinstance(answer, ai_task.ChoiceAnswer):
         return {"choice": None, "options": []}
     options = []
@@ -1024,7 +1148,18 @@ async def _async_conversation_preview(
     options: dict[str, Any],
     device_id: str | None,
     text: str | None,
+    *,
+    area_id: str | None = None,
+    catalog: bool = False,
 ) -> dict[str, Any]:
+    device_area = async_origin_area_id(hass, device_id)
+    if device_id and area_id and area_id != device_area:
+        raise ValueError("O dispositivo selecionado não pertence a esse cômodo.")
+    area_id = device_area if device_id else area_id
+    area = ar.async_get(hass).async_get_area(area_id) if area_id else None
+    if area_id and area is None:
+        raise ValueError("O cômodo de origem selecionado não existe.")
+    area_name = area.name if area else None
     context = llm.LLMContext(
         platform=DOMAIN,
         context=Context(user_id=user.id),
@@ -1033,36 +1168,25 @@ async def _async_conversation_preview(
         device_id=device_id,
     )
     prompt = options.get(CONF_PROMPT)
-    try:
-        instructions = async_conversation_instructions(
-            hass, prompt, llm_context=context, user_name=user.name
-        )
-    except TemplateError:
-        instructions = async_conversation_instructions(
-            hass, None, llm_context=context, user_name=user.name
-        )
-    origin = async_origin_instructions(hass, options, device_id)
+    rendered_instructions: str | None = None
+
+    def render_prompt(decisions: Mapping[str, str | float | None]) -> str:
+        nonlocal rendered_instructions
+        try:
+            rendered_instructions = async_conversation_instructions(
+                hass, prompt, llm_context=context, user_name=user.name, decisions=decisions
+            )
+        except TemplateError:
+            rendered_instructions = async_conversation_instructions(
+                hass, None, llm_context=context, user_name=user.name
+            )
+        return rendered_instructions
+
+    origin = async_origin_instructions(hass, options, device_id, area_id=area_id)
     voice = async_voice_conversation_instructions(hass, entry)
     origin = "\n\n".join(filter(None, (origin, voice)))
-    combined_instructions = "\n\n".join(filter(None, (instructions, origin)))
+    # A room-only preview cannot resolve which satellite policy applies.
     control_policy = OriginControlPolicy.for_origin(hass, options, device_id)
-
-    def describe(route: ConversationShortcut | DecisionRoute) -> dict[str, Any]:
-        item = (
-            _shortcut_display(route)
-            if isinstance(route, ConversationShortcut)
-            else {"name": route.name, "kind": route.action, "entity_id": route.entity_id}
-        )
-        if control_policy is not None and (
-            item["kind"] == "script"
-            or (
-                item["kind"] in {"music", "scene"}
-                and not control_policy.allows_direct(hass, item["entity_id"])
-            )
-        ):
-            item["blocked_by_origin_policy"] = True
-        return item
-
     inventory = (
         async_assist_snapshot_info(
             hass,
@@ -1073,54 +1197,82 @@ async def _async_conversation_preview(
         else AssistSnapshot()
     )
     shortcuts = options.get(CONF_CONVERSATION_SHORTCUTS, {})
-    routes = async_eligible_shortcuts(hass, shortcuts, device_id, _llm_apis(options))
+    llm_apis = _llm_apis(options)
+    routes = async_eligible_shortcuts(hass, shortcuts, device_id, llm_apis, area_id=area_id)
     classifiable = await async_classifiable_shortcuts(
-        hass, shortcuts, routes, device_id, user.id, _llm_apis(options), text=text or ""
+        hass, shortcuts, routes, device_id, user.id, llm_apis, text=text or ""
     )
-    matches = exact_shortcuts(routes, text or "")
-    local_time_match = not matches and matches_local_time(shortcuts, text or "")
-    music_shortcut = (
-        await async_music_shortcut(
-            hass, shortcuts, text, device_id, user.id, _llm_apis(options)
+    questions = (
+        async_eligible_decision_questions(
+            hass, options.get(CONF_CONVERSATION_ROUTES, {}), device_id, llm_apis, area_id=area_id
         )
-        if text and not matches and not local_time_match
+        if catalog or (text and text.strip())
+        else ()
+    )
+    matches = await async_match_conversation_routes(
+        hass, text or "", device_id, user.id, shortcuts, routes, questions, llm_apis
+    )
+    exact = [
+        _describe_preview_route(hass, route, control_policy)
+        for route in matches
+        if not isinstance(route, ConversationShortcut) or route.kind not in ("time", "music")
+    ]
+    builtin = (
+        matches[0]
+        if len(matches) == 1 and isinstance(matches[0], ConversationShortcut)
         else None
     )
-    decision_matches = ()
-    if text and not matches and not local_time_match and music_shortcut is None:
-        question_rows = async_eligible_decision_questions(
-            hass, options.get(CONF_CONVERSATION_ROUTES, {}), device_id, _llm_apis(options)
-        )
-        decision_matches = exact_decision_routes(question_rows, text)
     result = {
-        "instruction_tokens": estimate_text_tokens(combined_instructions),
         "assist_tokens": estimate_text_tokens(inventory.text),
-        "eligible_shortcuts": [describe(route) for route in classifiable],
-        "exact_shortcuts": [
-            *(describe(route) for route in matches),
-            *(describe(route) for route in decision_matches),
+        "eligible_shortcuts": [
+            _describe_preview_route(hass, route, control_policy) for route in classifiable
         ],
-        "exact_decision_fallback": len(decision_matches) > 1 or any(
-            route.action == "llm" for route in decision_matches
+        "exact_shortcuts": exact,
+        "exact_decision_fallback": len(matches) > 1 or any(
+            isinstance(route, DecisionRoute) and route.action == "llm" for route in matches
         ),
-        "local_time_match": local_time_match,
+        "local_time_match": builtin is not None and builtin.kind == "time",
     }
     if control_policy is not None:
         result["origin_control_policy_active"] = True
-    if device_id and async_origin_area_id(hass, device_id) is None:
+    if device_id and area_id is None:
         result["origin_without_area"] = True
     if inventory.limit is not None:
         result["inventory_limit"] = inventory.limit.as_dict()
-    if music_shortcut is not None:
-        action, player = music_shortcut
-        result["local_music_shortcut"] = {"name": action.label, "entity_id": player.entity_id}
-        if control_policy is not None and not control_policy.allows_direct(hass, player.entity_id):
-            result["local_music_shortcut"]["blocked_by_origin_policy"] = True
-    elif text and text.strip() and not matches and not local_time_match and not decision_matches:
-        result["decisions"] = await _async_classify_preview(
-            hass, entry, options, classifiable, device_id, text, instructions, origin,
-            inventory.text, control_policy,
+    use_expanded = options.get(CONF_EXPANDED_DECISIONS, {}).get(CONF_DECISIONS_ENABLED, False)
+    needs_classification = bool(text and text.strip() and not matches)
+    actions = (
+        await async_expanded_actions(
+            hass, device_id=device_id, user_id=user.id, area_id=area_id,
+            llm_apis=llm_apis, scene_selectors=scene_selector_ids(shortcuts),
+            control_policy=control_policy,
         )
+        if use_expanded and (catalog or needs_classification) else ()
+    )
+    if catalog:
+        result["action_catalog"] = {
+            "area_id": area_id,
+            "area_name": area_name,
+            "expanded_enabled": use_expanded,
+            "actions": [expanded_action_display(action) for action in actions],
+            "routes": _origin_route_catalog(hass, classifiable, questions, control_policy),
+        }
+    if builtin is not None and builtin.kind == "music":
+        music = {"name": builtin.name, "entity_id": builtin.entity_id}
+        if control_policy is not None and not control_policy.allows_direct(hass, builtin.entity_id):
+            music["blocked_by_origin_policy"] = True
+        result["local_music_shortcut"] = music
+    elif needs_classification:
+        result["decisions"] = await _async_classify_preview(
+            hass, entry, options, classifiable, questions, text or "", origin,
+            inventory.text, user_id=user.id, area_name=area_name, actions=actions,
+            render_prompt=render_prompt, control_policy=control_policy,
+        )
+    if rendered_instructions is None:
+        rendered_instructions = render_prompt({})
+    result["instruction_tokens"] = estimate_text_tokens(
+        "\n\n".join(filter(None, (rendered_instructions, origin)))
+    )
     return result
 
 
@@ -1150,6 +1302,8 @@ def _async_relay_preview(
     {
         probatio.Required("type"): "hass_openai/panel/preview",
         probatio.Optional("device_id"): probatio.Any(None, str),
+        probatio.Optional("area_id"): probatio.Any(None, str),
+        probatio.Optional("catalog"): _BOOL,
         probatio.Optional("text"): str,
         **_PROFILE_REQUEST,
     }
@@ -1189,7 +1343,8 @@ async def async_preview_profile(
         result = _async_relay_preview(hass, {**settings, CONF_DEVICE_ID: device_id}, subentry.subentry_id)
     else:
         result = await _async_conversation_preview(
-            hass, user, entry, settings, device_id, request.get("text")
+            hass, user, entry, settings, device_id, request.get("text"),
+            area_id=request.get("area_id"), catalog=request.get("catalog", False),
         )
     result["startup_tokens"] = sum(
         result.get(key, 0)
@@ -1435,6 +1590,8 @@ def async_register_configuration_services(hass: HomeAssistant) -> None:
         ("test_phrase", test_phrase, {
             **_SERVICE_PROFILE, **_SERVICE_CHANGES,
             probatio.Optional(CONF_DEVICE_ID): probatio.Any(None, str),
+            probatio.Optional("area_id"): probatio.Any(None, str),
+            probatio.Optional("catalog"): _BOOL,
             probatio.Optional("text"): _TEXT,
         }),
         ("update_configuration", update_configuration, {

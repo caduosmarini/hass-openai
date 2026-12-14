@@ -128,29 +128,7 @@ async def async_route_request(
     on_triage: Callable[[RoutingResult], None] | None = None,
 ) -> RoutingResult:
     """Classify the group, then classify only that group's actions if needed."""
-    groups: dict[str, list[ConversationShortcut]] = {}
-    for shortcut in shortcuts:
-        groups.setdefault(shortcut.kind, []).append(shortcut)
-    criteria = {}
-    direct = {}
-    for kind, routes in groups.items():
-        description = (
-            "Direct action. Choose only if the user requests this action: "
-            + _shortcut_description(routes[0])
-        )
-        if kind != "scene" and len(routes) == 1 and len(description) <= 400:
-            criteria[kind] = description
-            direct[kind] = routes[0]
-        else:
-            criteria[kind] = f"{_GROUPS[kind][1]} Options: {_summarize_names([route.name for route in routes])}."
-    custom_groups = {f"custom_{index}": question for index, question in enumerate(custom, 1)}
-    group_names = {kind: _GROUPS[kind][0] for kind in groups}
-    for key, question in custom_groups.items():
-        group_names[key] = question.name
-        criteria[key] = (
-            f"{question.name[:80]}. {question.instructions[:240]} "
-            f"Options: {_summarize_names([route.name for route in question.routes])}."
-        )
+    groups, custom_groups, criteria, direct, group_names = routing_groups(shortcuts, custom)
     if not criteria:
         return RoutingResult()
 
@@ -245,6 +223,43 @@ async def async_route_request(
         if (selection := selected_shortcut(batches, detail, min_probability)) is not None:
             result.route, result.probability = selection
     return result
+
+
+def routing_groups(
+    shortcuts: Sequence[ConversationShortcut],
+    custom: Sequence[DecisionQuestion],
+) -> tuple[
+    dict[str, list[ConversationShortcut]],
+    dict[str, DecisionQuestion],
+    dict[str, str],
+    dict[str, ConversationShortcut],
+    dict[str, str],
+]:
+    """Describe the integrated and configured groups for both routing modes."""
+    groups: dict[str, list[ConversationShortcut]] = {}
+    for shortcut in shortcuts:
+        groups.setdefault(shortcut.kind, []).append(shortcut)
+    criteria = {}
+    direct = {}
+    for kind, routes in groups.items():
+        description = (
+            "Direct action. Choose only if the user requests this action: "
+            + _shortcut_description(routes[0])
+        )
+        if kind != "scene" and len(routes) == 1 and len(description) <= 400:
+            criteria[kind] = description
+            direct[kind] = routes[0]
+        else:
+            criteria[kind] = f"{_GROUPS[kind][1]} Options: {_summarize_names([route.name for route in routes])}."
+    custom_groups = {f"custom_{index}": question for index, question in enumerate(custom, 1)}
+    group_names = {kind: _GROUPS[kind][0] for kind in groups}
+    for key, question in custom_groups.items():
+        group_names[key] = question.name
+        criteria[key] = (
+            f"{question.name[:80]}. {question.instructions[:240]} "
+            f"Options: {_summarize_names([route.name for route in question.routes])}."
+        )
+    return groups, custom_groups, criteria, direct, group_names
 
 
 def shortcut_groups(

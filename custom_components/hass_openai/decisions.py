@@ -18,6 +18,21 @@ from .providers import is_deepseek
 MAX_DECISIONS_QUESTIONS = 400
 
 
+def decision_values(
+    questions: Mapping[str, ai_task.EvaluationQuestion],
+    answers: Mapping[str, ai_task.EvaluationAnswer],
+) -> dict[str, str | float | None]:
+    """Translate configured prompt answers to the Jinja decision variables."""
+    values: dict[str, str | float | None] = dict.fromkeys(questions)
+    for name in questions:
+        answer = answers.get(name)
+        if isinstance(answer, ai_task.ChoiceAnswer):
+            values[name] = answer.choice
+        elif isinstance(answer, ai_task.NoulAnswer):
+            values[name] = answer.noul
+    return values
+
+
 def _probability(value: object) -> float | None:
     return float(value) if type(value) in (int, float) and 0 <= value <= 1 else None
 

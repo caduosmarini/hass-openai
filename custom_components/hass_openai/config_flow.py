@@ -90,6 +90,7 @@ from .const import (
     CONF_DEVICE_INSTRUCTIONS,
     CONF_ELEVENLABS_API_KEY,
     CONF_ELEVENLABS_VOICE_ID,
+    CONF_EXPANDED_DECISIONS,
     CONF_IMAGE_MODEL,
     CONF_MAX_TOKENS,
     CONF_ORIGIN_CONTROL_POLICY,
@@ -1048,6 +1049,7 @@ class OpenAISubentryFlowHandler(ConfigSubentryFlow):
                 if is_conversation:
                     for field in (
                         CONF_CONVERSATION_ROUTES,
+                        CONF_EXPANDED_DECISIONS,
                         CONF_ORIGIN_CONTROL_POLICY,
                         CONF_DECISIONS_MODEL,
                         CONF_DECISIONS_PROVIDER_ENTRY,

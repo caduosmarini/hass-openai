@@ -35,6 +35,14 @@ test_phrase:
       description: Origin device ID, used to resolve the applicable room and shortcuts.
       selector:
         device:
+    area_id:
+      description: Optional origin room for a conversation preview. If a device is supplied, it must belong to this room.
+      selector:
+        area:
+    catalog:
+      description: Include the eligible actions and configured routes at the origin without executing them.
+      selector:
+        boolean:
     settings:
       description: Optional profile settings patch to preview.
       selector:

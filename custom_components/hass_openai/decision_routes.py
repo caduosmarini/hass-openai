@@ -17,6 +17,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import HomeAssistant, callback, valid_entity_id
+from homeassistant.exceptions import TemplateError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import intent, llm
 
@@ -33,18 +34,19 @@ from .const import (
 from .conversation_shortcuts import normalize_shortcut_sentence
 from .instructions import async_origin_area_id
 from .control_policy import OriginControlPolicy, control_denied_response
+from .route_templates import async_render_route_reply, validate_route_reply
 
 _MAX_OPTIONS = 254  # Each question also includes a normal-conversation choice.
 _MAX_QUESTIONS = 250  # Leave room in triage for four built-in groups and fallback.
 _MAX_DECISION_TEXT_LENGTH = 1048576
 _RESERVED_SERVICES = frozenset(ScriptService)
 
-DecisionAction = Literal["script", "reply", "llm"]
+DecisionAction = Literal["script", "reply", "template", "llm"]
 
 
 @dataclass(frozen=True, slots=True)
 class DecisionRoute:
-    """One configured option and its fixed action."""
+    """One configured option and its action."""
 
     name: str
     instructions: str
@@ -106,8 +108,8 @@ def _decision_routes(settings: Mapping[str, object]) -> tuple[DecisionRoute, ...
         if len(name) + len(instructions) + 2 > _MAX_DECISION_TEXT_LENGTH:
             raise ValueError("The Decisions route description is too long")
         action = row.get("action")
-        if action not in ("script", "reply", "llm"):
-            raise ValueError("Choose a script, reply, or conversation action")
+        if action not in ("script", "reply", "template", "llm"):
+            raise ValueError("Choose a script, text reply, template reply, or conversation action")
 
         entity_id = None
         if action == "script":
@@ -116,8 +118,10 @@ def _decision_routes(settings: Mapping[str, object]) -> tuple[DecisionRoute, ...
                 raise ValueError("The Decisions route target must be a script")
 
         reply = None
-        if action == "reply":
+        if action in ("reply", "template"):
             reply = _required_text(row, "reply")
+            if action == "template":
+                validate_route_reply(reply)
         elif action == "script" and (custom_reply := row.get("reply")) is not None:
             if not isinstance(custom_reply, str):
                 raise ValueError("The script reply must be text")
@@ -180,6 +184,8 @@ def async_eligible_decision_questions(
     settings: Mapping[str, object],
     device_id: str | None,
     llm_apis: str | Sequence[str] | None,
+    *,
+    area_id: str | None = None,
 ) -> tuple[DecisionQuestion, ...]:
     """Filter both questions and their individual options by the actual origin."""
     if not settings.get(CONF_DECISIONS_ENABLED, False):
@@ -188,7 +194,7 @@ def async_eligible_decision_questions(
     area_id = async_origin_area_id(hass, device_id) if device_id and any(
         question.source_areas or any(route.source_areas for route in question.routes)
         for question in questions
-    ) else None
+    ) else area_id
     selected_apis = (llm_apis,) if isinstance(llm_apis, str) else llm_apis or ()
     allow_scripts = llm.LLM_API_ASSIST in selected_apis
 
@@ -235,10 +241,22 @@ async def async_execute_decision_route(
     language = (
         hass.config.language if user_input.language == "*" else user_input.language
     )
-    if route.action == "reply" and route.reply:
+    if route.action in ("reply", "template") and route.reply:
+        reply = route.reply
+        if route.action == "template":
+            try:
+                reply = async_render_route_reply(reply, language)
+            except TemplateError as err:
+                LOGGER.warning(
+                    "Decisions response template failed (%s)",
+                    type(err.__cause__ or err).__name__,
+                )
+                return ActionFailure(
+                    route.name, "The configured response template could not be rendered."
+                )
         response = intent.IntentResponse(language)
         response.response_type = intent.IntentResponseType.QUERY_ANSWER
-        response.async_set_speech(route.reply)
+        response.async_set_speech(reply)
         return response
     if route.action != "script" or not (entity_id := route.entity_id):
         return None

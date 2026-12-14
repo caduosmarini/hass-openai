@@ -3,7 +3,7 @@
 import math
 import re
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal, NotRequired, TypedDict
 
@@ -45,7 +45,6 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, State, callback, valid_entity_id
 from homeassistant.helpers import intent, llm
-from homeassistant.util import dt as dt_util
 
 from .action_failure import ActionFailure
 from .const import (
@@ -63,6 +62,7 @@ from .const import (
 )
 from .instructions import async_origin_area_id
 from .control_policy import OriginControlPolicy, control_denied_response
+from .route_templates import async_render_route_reply
 
 _MAX_ROUTES = 254  # Reserve one classifier choice for the normal conversation.
 _WORDS = re.compile(r"[^\W_]+")
@@ -232,11 +232,18 @@ class ConversationShortcut:
     source_areas: frozenset[str] = frozenset()
     source_devices: frozenset[str] = frozenset()
     music_action: MusicAction | None = None
+    language: str | None = None
 
     @property
     def has_origin_filter(self) -> bool:
         """Return whether the shortcut is restricted to specific origins."""
         return bool(self.source_areas or self.source_devices)
+
+
+_CLOCK_ROUTE = ConversationShortcut(
+    "time", "Hora local",
+    "Tell the user the current local clock time. Excludes dates, timers and time elsewhere.",
+)
 
 
 def normalize_shortcut_sentence(text: str) -> str:
@@ -377,13 +384,17 @@ def conversation_shortcuts(
 
 @callback
 def async_shortcuts_for_origin(
-    hass: HomeAssistant, routes: Sequence[ConversationShortcut], device_id: str | None
+    hass: HomeAssistant,
+    routes: Sequence[ConversationShortcut],
+    device_id: str | None,
+    *,
+    area_id: str | None = None,
 ) -> tuple[ConversationShortcut, ...]:
     """Keep eligible routes before exact matching or sending choices to Decisions."""
     area_id = (
         async_origin_area_id(hass, device_id)
         if device_id and any(route.source_areas for route in routes)
-        else None
+        else area_id
     )
     return tuple(
         route
@@ -400,15 +411,33 @@ def async_eligible_shortcuts(
     settings: Mapping[str, object],
     device_id: str | None,
     llm_apis: str | Sequence[str] | None,
+    *,
+    area_id: str | None = None,
 ) -> tuple[ConversationShortcut, ...]:
     """Return the same eligible routes for execution and configuration preview."""
     if not settings.get(CONF_SHORTCUTS_ENABLED, False):
         return ()
-    routes = async_shortcuts_for_origin(hass, conversation_shortcuts(settings), device_id)
+    routes = async_shortcuts_for_origin(
+        hass, conversation_shortcuts(settings), device_id, area_id=area_id
+    )
     selected_apis = [llm_apis] if isinstance(llm_apis, str) else llm_apis or []
     if llm.LLM_API_ASSIST not in selected_apis:
         return tuple(route for route in routes if route.kind != "scene")
     return routes
+
+
+def scene_selector_ids(settings: Mapping[str, object]) -> frozenset[str]:
+    """Identify selectors configured as scene shortcuts in any source room."""
+    rows = settings.get(CONF_SCENE_SHORTCUTS, ())
+    if not isinstance(rows, (list, tuple)):
+        return frozenset()
+    return frozenset(
+        entity_id
+        for row in rows
+        if isinstance(row, Mapping)
+        and isinstance(entity_id := row.get(CONF_ENTITY_ID), str)
+        and entity_id.startswith(f"{INPUT_SELECT}.")
+    )
 
 
 def exact_shortcuts(
@@ -586,10 +615,7 @@ async def async_classifiable_shortcuts(
         return ()
     builtins = []
     if settings.get(CONF_SHORTCUT_LOCAL_TIME, True):
-        builtins.append(ConversationShortcut(
-            "time", "Hora local",
-            "Tell the user the current local clock time. Excludes dates, timers and time elsewhere.",
-        ))
+        builtins.append(_CLOCK_ROUTE)
     if (player := await _async_music_player(hass, settings, device_id, user_id, llm_apis)) is not None:
         volume = _volume_action(text, exact=False)
         builtins.extend(
@@ -632,25 +658,28 @@ def _is_portuguese(language: str) -> bool:
     return language.casefold().replace("_", "-").split("-", 1)[0] == "pt"
 
 
-def _time_reply(portuguese: bool) -> str:
-    """Return the current Home Assistant local time as a spoken sentence."""
-    now = dt_util.now()
-    if not portuguese:
-        meridiem = "AM" if now.hour < 12 else "PM"
-        return f"It is {now.hour % 12 or 12}:{now.minute:02d} {meridiem}."
-    if now.minute == 0 and now.hour in (0, 12):
-        return "Agora é meia-noite." if now.hour == 0 else "Agora é meio-dia."
-    hours = "é 1 hora" if now.hour == 1 else f"são {now.hour} horas"
-    minutes = ""
-    if now.minute:
-        minutes = f" e {now.minute} minuto{'s' if now.minute != 1 else ''}"
-    return f"Agora {hours}{minutes}."
+_CLOCK_REPLY_PT = """
+{%- set clock = now() -%}
+{%- if clock.minute == 0 and clock.hour == 0 -%}
+  Agora é meia-noite.
+{%- elif clock.minute == 0 and clock.hour == 12 -%}
+  Agora é meio-dia.
+{%- else -%}
+  Agora {{ 'é 1 hora' if clock.hour == 1 else 'são %d horas' | format(clock.hour) }}
+  {{- (' e %d minuto' | format(clock.minute)) ~ ('s' if clock.minute != 1 else '') if clock.minute else '' }}.
+{%- endif -%}
+"""
+_CLOCK_REPLY_EN = (
+    "{% set clock = now() %}It is {{ clock.hour % 12 or 12 }}:"
+    "{{ '%02d' | format(clock.minute) }} {{ 'AM' if clock.hour < 12 else 'PM' }}."
+)
 
 
 def _clock_response(language: str) -> intent.IntentResponse:
     response = intent.IntentResponse(language)
     response.response_type = intent.IntentResponseType.QUERY_ANSWER
-    response.async_set_speech(_time_reply(_is_portuguese(language)))
+    source = _CLOCK_REPLY_PT if _is_portuguese(language) else _CLOCK_REPLY_EN
+    response.async_set_speech(async_render_route_reply(source, language))
     return response
 
 
@@ -696,7 +725,7 @@ async def async_execute_shortcut(
     """Use an exposed and authorized shortcut target, or report why it failed."""
     language = _response_language(hass, user_input)
     if shortcut.kind == "time":
-        return _clock_response(language)
+        return _clock_response(shortcut.language or language)
     entity_id = shortcut.entity_id
     temperature = shortcut.kind == "temperature"
     if control_policy is not None and not temperature and not control_policy.allows_direct(hass, entity_id):
@@ -818,51 +847,28 @@ async def _async_execute_music_action(
     return response
 
 
-async def async_local_shortcut(
+async def async_exact_builtin_shortcut(
     hass: HomeAssistant,
-    user_input: ConversationInput,
     settings: Mapping[str, object],
-    routes: Sequence[ConversationShortcut],
+    text: str,
+    device_id: str | None,
+    user_id: str | None,
     llm_apis: str | Sequence[str] | None,
-    *,
-    on_match: Callable[[str], None] | None = None,
-    control_policy: OriginControlPolicy | None = None,
-) -> tuple[bool, intent.IntentResponse | ActionFailure | None]:
-    """Report a local match separately from the result of executing it."""
-    if not settings.get(CONF_SHORTCUTS_ENABLED, False):
-        return False, None
-    text = normalize_shortcut_sentence(user_input.text)
-    if not text:
-        return False, None
-    matches = exact_shortcuts(routes, user_input.text)
-    local_time = not matches and matches_local_time(settings, text)
-    match_count = len(matches) + bool(local_time)
-    if not match_count and (
+) -> ConversationShortcut | None:
+    """Resolve a built-in clock or media route without executing it."""
+    if matches_local_time(settings, text):
+        portuguese = normalize_shortcut_sentence(text) in (
+            _PORTUGUESE_TIME | _PORTUGUESE_TIME_ALIASES
+        )
+        return replace(_CLOCK_ROUTE, language="pt-BR" if portuguese else "en")
+    if (
         music_shortcut := await async_music_shortcut(
-            hass,
-            settings,
-            user_input.text,
-            user_input.device_id,
-            user_input.context.user_id,
-            llm_apis,
+            hass, settings, text, device_id, user_id, llm_apis
         )
     ) is not None:
         action, player = music_shortcut
-        if on_match:
-            on_match(action.label)
-        if control_policy is not None and not control_policy.allows_direct(hass, player.entity_id):
-            return True, control_denied_response(_response_language(hass, user_input))
-        return True, await _async_execute_music_action(hass, user_input, action, player)
-    if match_count != 1:
-        return bool(match_count), None
-    if matches:
-        if on_match:
-            on_match(matches[0].name)
-        return True, await async_execute_shortcut(
-            hass, user_input, matches[0], control_policy=control_policy
+        return ConversationShortcut(
+            "music", action.label, _music_action_instructions(action),
+            player.entity_id, music_action=action,
         )
-
-    if on_match:
-        on_match("Hora local")
-    portuguese = text in (_PORTUGUESE_TIME | _PORTUGUESE_TIME_ALIASES)
-    return True, _clock_response("pt-BR" if portuguese else "en")
+    return None
