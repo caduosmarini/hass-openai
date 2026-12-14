@@ -57,6 +57,7 @@ from .const import (
     CONF_SHORTCUT_SOURCE_AREAS,
     CONF_SHORTCUT_SOURCE_DEVICES,
     CONF_SHORTCUTS_ENABLED,
+    DEFAULT_VOLUME_STEP,
     CONF_TEMPERATURE_SHORTCUTS,
     LOGGER,
 )
@@ -199,7 +200,7 @@ _MUSIC_ACTIONS = (
         "Aumentar volume", "", "",
         ("aumenta o volume", "aumentar volume", "aumente o volume", "sobe o volume",
          "sobe o som", "mais alto", "volume mais alto", "volume up", "turn up the volume"),
-        volume_step=5,
+        volume_step=DEFAULT_VOLUME_STEP,
     ),
     MusicAction(
         SERVICE_VOLUME_SET, MediaPlayerEntityFeature.VOLUME_SET,
@@ -207,7 +208,7 @@ _MUSIC_ACTIONS = (
         ("baixa o volume", "baixar volume", "baixe o volume", "abaixa o volume",
          "diminui o volume", "diminua o volume", "baixa o som", "mais baixo",
          "volume mais baixo", "volume down", "turn down the volume"),
-        volume_step=-5,
+        volume_step=-DEFAULT_VOLUME_STEP,
     ),
 )
 _SET_VOLUME = MusicAction(
@@ -641,7 +642,7 @@ def _music_action_instructions(action: MusicAction) -> str:
     if action.volume_step is not None:
         direction = "Increase" if action.volume_step > 0 else "Decrease"
         return (
-            f"{direction} the linked player's volume by 5 percentage points when the user "
+            f"{direction} the linked player's volume by {abs(action.volume_step)} percentage points when the user "
             "asks for a relative change without specifying an amount or another player. "
             + examples
         )

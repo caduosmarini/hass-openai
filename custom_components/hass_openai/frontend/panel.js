@@ -2147,6 +2147,7 @@ class HassOpenAIPanel extends HTMLElement {
         const {name, group, area_name: roomName, entity_id: entityId} = list[0];
         const category = {
           light: "Iluminação", climate: "Climatização", cover: "Cortinas e persianas",
+          media_player: "Volume",
           select: "Seletores", input_select: "Seletores", input_number: "Controles numéricos",
           switch: "Controles liga/desliga", fan: "Ventiladores", sensor: "Sensores e estados",
           timer: "Temporizadores",
@@ -2286,8 +2287,10 @@ class HassOpenAIPanel extends HTMLElement {
         decision.validation_error ? el("p", {class: "failure"}, decision.validation_error) : null,
         readOnly && !selectionBlocked && observed != null ? el("p", {}, "Leitura atual · ", observed) : null,
         !readOnly && !selectionBlocked && decision.applied_value != null
-          ? el("p", {}, decision.requested_value != null ? ["Valor confirmado · ",
-              this._actionValue(decision.requested_value, displayRequestedUnit, decision.selection),
+          ? el("p", {}, decision.requested_value != null ? [
+              decision.default_increment != null ? "Incremento padrão · " : "Valor confirmado · ",
+              this._actionValue(decision.default_increment ?? decision.requested_value,
+                displayRequestedUnit, decision.selection),
               " · "] : null, "Aplicaria ",
             this._actionValue(decision.applied_value, parameter?.unit, decision.selection)) : null) : null);
   }

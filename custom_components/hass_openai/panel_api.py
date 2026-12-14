@@ -1059,6 +1059,8 @@ async def _async_classify_preview(
             min_probability=min_confidence / 100,
             triage_min_probability=triage_confidence / 100,
         )
+        if result.default_increment is not None:
+            expanded_result["default_increment"] = result.default_increment
         if result.action is not None:
             value = result.value
             plan = await async_plan_expanded_action(

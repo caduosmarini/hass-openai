@@ -29,8 +29,6 @@ from homeassistant.components.light.const import (
     ATTR_BRIGHTNESS,
     ATTR_BRIGHTNESS_PCT,
     ATTR_COLOR_TEMP_KELVIN,
-    ATTR_EFFECT,
-    ATTR_EFFECT_LIST,
     ATTR_MAX_COLOR_TEMP_KELVIN,
     ATTR_MIN_COLOR_TEMP_KELVIN,
     ATTR_RGB_COLOR,
@@ -39,7 +37,11 @@ from homeassistant.components.light.const import (
     COLOR_MODES_COLOR,
     DOMAIN as LIGHT,
     ColorMode,
-    LightEntityFeature,
+)
+from homeassistant.components.media_player.const import (
+    ATTR_MEDIA_VOLUME_LEVEL,
+    DOMAIN as MEDIA_PLAYER,
+    MediaPlayerEntityFeature,
 )
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
@@ -98,7 +100,9 @@ _LABELS = {
     "lower_brightness": "Diminuir brilho por um valor",
     "set_light_kelvin": "Definir temperatura de cor",
     "set_light_color": "Definir cor",
-    "set_light_effect": "Ativar efeito",
+    "set_volume": "Definir volume",
+    "raise_volume": "Aumentar volume por um valor",
+    "lower_volume": "Diminuir volume por um valor",
     "select_option": "Selecionar opção",
     "set_input_number": "Definir valor",
     "raise_input_number": "Aumentar valor por um incremento",
@@ -140,7 +144,7 @@ _LIGHT_COLORS = {
 
 type ExpandedGroup = Literal[
     "climate", "cover", "light", "select", "input_number",
-    "switch", "fan", "sensor", "timer",
+    "switch", "fan", "sensor", "timer", "media_player",
 ]
 type ActionValue = str | int | float | tuple[int, int, int] | None
 
@@ -285,8 +289,13 @@ def _brightness_pct(state: State) -> int | None:
     return None
 
 
+def _volume_pct(state: State) -> float | None:
+    volume = _finite(state.attributes.get(ATTR_MEDIA_VOLUME_LEVEL))
+    return volume * 100 if volume is not None and 0 <= volume <= 1 else None
+
+
 def _light_actions(
-    hass: HomeAssistant, state: State, capabilities: Mapping[str, object], features: int,
+    hass: HomeAssistant, state: State, capabilities: Mapping[str, object],
 ) -> list[tuple[str, ActionParameter | None, str | None]]:
     """Build light actions from advertised modes and the registered services."""
     actions: list[tuple[str, ActionParameter | None, str | None]] = []
@@ -325,12 +334,6 @@ def _light_actions(
             actions.append(("set_light_kelvin", ActionParameter("K", minimum, maximum, 1), None))
     if modes & COLOR_MODES_COLOR:
         actions.extend(("set_light_color", None, option) for option in _LIGHT_COLORS)
-    effects = attributes.get(ATTR_EFFECT_LIST)
-    if effects is None:
-        effects = capabilities.get(ATTR_EFFECT_LIST)
-    if LightEntityFeature.EFFECT & features and isinstance(effects, (list, tuple, set, frozenset)):
-        names = sorted({effect for effect in effects if isinstance(effect, str) and effect.strip()})
-        actions.extend(("set_light_effect", None, effect) for effect in names)
     return actions
 
 
@@ -423,7 +426,17 @@ def _entity_actions(
             actions.append(("set_cover_position", ActionParameter("%", 0, 100, step), None))
     elif state.domain == LIGHT:
         group = "light"
-        actions = _light_actions(hass, state, capabilities, features)
+        actions = _light_actions(hass, state, capabilities)
+    elif state.domain == MEDIA_PLAYER:
+        group = "media_player"
+        if features & MediaPlayerEntityFeature.VOLUME_SET and services.has_service(
+            MEDIA_PLAYER, "volume_set"
+        ):
+            parameter = ActionParameter("%", 0, 100, None)
+            actions.append(("set_volume", parameter, None))
+            if _volume_pct(state) is not None:
+                relative = replace(parameter, mode="relative")
+                actions.extend((operation, relative, None) for operation in ("raise_volume", "lower_volume"))
     elif state.domain in CONTROL_DOMAINS:
         group = "input_number" if state.domain in ("input_number", "number") else "select"
         actions = [
@@ -502,7 +515,7 @@ async def async_expanded_actions(
         replace(action, requires_explicit_control=True)
         if action.group == "select" and action.entity_id in scene_selectors else action
         for state in hass.states.async_all(
-            (CLIMATE, COVER, LIGHT, *CONTROL_DOMAINS, *READ_DOMAINS, *FAN_TIMER_DOMAINS)
+            (CLIMATE, COVER, LIGHT, MEDIA_PLAYER, *CONTROL_DOMAINS, *READ_DOMAINS, *FAN_TIMER_DOMAINS)
         )
         if _visible(hass, state, user)
         for action in _entity_actions(
@@ -558,13 +571,17 @@ def _numeric_target(
     if relative:
         if value <= 0 or value > parameter.maximum:
             raise ValueError("The confirmed change is outside the remaining range.")
-        target = (
-            _brightness_pct(state) if action.group == LIGHT
-            else _finite(state.attributes.get(ATTR_TEMPERATURE))
-        )
+        if action.group == LIGHT:
+            target = _brightness_pct(state)
+        elif action.group == MEDIA_PLAYER:
+            target = _volume_pct(state)
+        else:
+            target = _finite(state.attributes.get(ATTR_TEMPERATURE))
         if target is None:
             raise ValueError("The current value is unavailable.")
         value = target + value if action.operation.startswith("raise_") else target - value
+        if action.group == MEDIA_PLAYER:
+            value = max(0, min(100, value))
     return value
 
 
@@ -660,7 +677,9 @@ async def async_plan_expanded_action(
             return ActionFailure(operation, "A confirmed numeric value is required.", live.entity_id)
         absolute = live.parameter
         if live.parameter.mode == "relative":
-            setter = "set_brightness" if live.group == LIGHT else "set_temperature"
+            setter = {LIGHT: "set_brightness", MEDIA_PLAYER: "set_volume"}.get(
+                live.group, "set_temperature"
+            )
             absolute = next(
                 (option.parameter for option in options if option.operation == setter), None
             )
@@ -691,6 +710,11 @@ async def async_plan_expanded_action(
                 ATTR_COLOR_TEMP_KELVIN if operation == "set_light_kelvin" else ATTR_BRIGHTNESS_PCT
             )
             return ExpandedActionPlan(live, "turn_on", argument, amount, unit, int(limit_checked))
+        if live.group == MEDIA_PLAYER:
+            return ExpandedActionPlan(
+                live, "volume_set", ATTR_MEDIA_VOLUME_LEVEL, amount, unit,
+                limit_checked, service_value=limit_checked / 100,
+            )
         return ExpandedActionPlan(
             live, "set_temperature", ATTR_TEMPERATURE, amount, unit, limit_checked
         )
@@ -705,8 +729,6 @@ async def async_plan_expanded_action(
                 live, "turn_on", ATTR_RGB_COLOR, live.option, None, live.option,
                 service_value=_LIGHT_COLORS[live.option][1],
             )
-        if operation == "set_light_effect":
-            return ExpandedActionPlan(live, "turn_on", ATTR_EFFECT, live.option, None, live.option)
         return ExpandedActionPlan(live, operation, "hvac_mode", live.option, None, live.option)
     if value is not None or unit is not None:
         return ActionFailure(operation, "This action does not accept a value.", live.entity_id)
@@ -720,6 +742,12 @@ def _observed(state: State | None, plan: ExpandedActionPlan) -> tuple[ActionValu
         return observe_control_action(state, plan.service, plan.applied_value)
     if state.domain in FAN_TIMER_DOMAINS:
         return observe_fan_timer_action(state, plan.action.operation, plan.applied_value)
+    if plan.argument == ATTR_MEDIA_VOLUME_LEVEL:
+        volume = _volume_pct(state)
+        return volume, (
+            volume is not None and isinstance(plan.applied_value, (int, float))
+            and isclose(volume, plan.applied_value, rel_tol=0, abs_tol=1e-6)
+        )
     numeric_state_attributes = {
         ATTR_TEMPERATURE: ATTR_TEMPERATURE,
         ATTR_POSITION: ATTR_CURRENT_POSITION,
@@ -749,10 +777,6 @@ def _observed(state: State | None, plan: ExpandedActionPlan) -> tuple[ActionValu
         return observed_rgb, state.state == STATE_ON and all(
             abs(actual - target) <= 5 for actual, target in zip(observed_rgb, expected, strict=True)
         )
-    if plan.argument == ATTR_EFFECT:
-        effect = state.attributes.get(ATTR_EFFECT)
-        return (effect if isinstance(effect, str) else None,
-                state.state == STATE_ON and effect == plan.applied_value)
     return state.state, {
         "turn_on": state.state == STATE_ON if plan.action.group == LIGHT else state.state != STATE_OFF,
         "turn_off": state.state == STATE_OFF,
@@ -782,6 +806,9 @@ def _speech(plan: ExpandedActionPlan, confirmed: bool, language: str) -> str:
                 "%": "por cento", "°C": "graus Celsius", "°F": "graus Fahrenheit",
                 "K": "kelvin",
             }.get(unit, unit)
+            if action.group == MEDIA_PLAYER:
+                verb = "Ajustei o volume" if confirmed else "Enviei o ajuste de volume"
+                return f"{verb} de {action.name} para {displayed} {unit}."
             if action.group == LIGHT and plan.argument == ATTR_BRIGHTNESS_PCT:
                 if confirmed and value == 0:
                     return f"Desliguei {action.name}."
@@ -790,12 +817,12 @@ def _speech(plan: ExpandedActionPlan, confirmed: bool, language: str) -> str:
             verb = "Ajustei" if confirmed else "Enviei o ajuste de"
             return f"{verb} {action.name} para {displayed}{' ' + unit if unit else ''}."
         verb = "Set" if confirmed else "Requested"
+        if action.group == MEDIA_PLAYER:
+            return f"{verb} the volume of {action.name} to {displayed} percent."
         return f"{verb} {action.name} to {displayed}{' ' + unit if unit else ''}."
     if portuguese:
         if confirmed and action.operation == "set_light_color":
             return f"{action.name} ficou na cor {action.option_label}."
-        if confirmed and action.operation == "set_light_effect":
-            return f"Ativei o efeito {action.option_label} em {action.name}."
         if confirmed and action.operation == "select_option":
             return f"Selecionei {action.option_label} em {action.name}."
         completed = {

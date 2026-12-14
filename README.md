@@ -149,7 +149,7 @@ Ao adicionar ou reconfigurar um **Agente de conversa**, abra **Atalhos de conver
 
 - Em **Atalhos de temperatura**, escolha um sensor de temperatura exposto ao Assist. Descreva o pedido que corresponde àquele sensor, por exemplo “consultar a temperatura atual da sala”. A resposta usa a leitura e a unidade do sensor.
 - Em **Atalhos de cena**, escolha um `input_select` exposto ao Assist e informe o texto exato da opção. Para a sala, você pode criar uma linha para “Calm Night” e outra para “Normal”. O agente precisa ter **Controle de dispositivos** em **Ferramentas de IA**.
-- Em **Controles de mídia**, vincule o player exposto ao Assist ao dispositivo que ouve o comando. Com **Controle de dispositivos** ativo, “aumenta o volume” e “baixa o volume” mudam o nível em 5 pontos percentuais. “Coloca o volume em 37%” define o valor, inclusive quando a música está pausada, em players compatíveis.
+- Em **Controles de mídia**, vincule o player exposto ao Assist ao dispositivo que ouve o comando. Com **Controle de dispositivos** ativo, “aumenta o volume” e “baixa o volume” mudam o nível em 10 pontos percentuais. “Coloca o volume em 37%” define o valor, inclusive quando a música está pausada, em players compatíveis.
 - Em cada atalho, você pode informar frases completas, uma por linha. Se uma frase corresponder, o agente usa o atalho diretamente. Para outras formas de pedir, o Decisions escolhe entre os atalhos. Pedidos ambíguos, condicionais ou compostos seguem para o agente de conversa.
 - Use **Cômodos de origem** ou **Dispositivos de origem** para limitar onde cada atalho vale. Se preencher ambos, basta a origem corresponder a um dos filtros. Por exemplo, selecione **Sala** na cena “Calm Night” para oferecê-la ao Decisions apenas quando o pedido vier de um dispositivo da Sala. Deixe os dois campos vazios para aceitar qualquer origem. Pedidos sem dispositivo de origem usam os atalhos sem filtro.
 
@@ -161,7 +161,7 @@ No pipeline do Assist, **Preferir tratar comandos localmente** deixa o agente na
 
 Em **Rotas → Decisions expandido**, ative o modo no agente escolhido. Em **Possibilidades por cômodo e teste de frase**, selecione a origem para ver as ações e consultas disponíveis e simular um pedido. As entidades precisam estar expostas ao Assist. O catálogo separa as consultas autorizadas pela permissão de leitura das ações de escrita, que exigem **Controle de dispositivos** e permissão de controle. A prévia valida a seleção sem acionar a entidade.
 
-Em iluminação, o catálogo mostra ligar e desligar e acrescenta os ajustes que cada luz suporta. Dimmers aceitam brilho absoluto em porcentagem e ajustes relativos em pontos percentuais quando o brilho atual está disponível. A temperatura de cor usa Kelvin e respeita os limites da luz. Luzes coloridas aceitam cores nomeadas e os efeitos aparecem como ações próprias quando o aparelho publica uma lista de efeitos. Cenas e scripts continuam disponíveis pelas rotas cadastradas.
+Em iluminação, pedidos simples de ligar ou desligar oferecem apenas ações dessa operação. Dimmers aceitam brilho absoluto em porcentagem e ajustes relativos em pontos percentuais quando o brilho atual está disponível. A temperatura de cor usa Kelvin e respeita os limites da luz. Luzes coloridas aceitam cores nomeadas. Os pedidos de efeito seguem para o agente de conversa. Cenas e scripts continuam disponíveis pelas rotas cadastradas.
 
 Para usar um seletor (`select` ou `input_select`), nomeie o controle e a opção desejada. O catálogo mostra as opções atuais. Para um controle numérico (`number` ou `input_number`), nomeie o controle e peça a leitura, diga o valor desejado ou indique o incremento. O catálogo mostra os limites, o passo e a unidade configurada, quando houver.
 
@@ -172,6 +172,8 @@ Para operar uma entidade `timer`, mencione o nome dela. O catálogo pode oferece
 O agente tenta primeiro as frases exatas. Para os demais pedidos, prepara o prompt Jinja antes da triagem. A triagem e a confirmação recebem o contexto do agente de conversa, incluindo as instruções do Assist, o inventário conforme a configuração e as permissões da origem, e o histórico da conversa. A primeira chamada de classificação escolhe o grupo. Na segunda, quando necessária, as opções de ação e alvo são as do grupo escolhido e o Decisions confirma também o valor entre os números extraídos da frase. A integração aplica os limites e o passo do aparelho depois da confirmação.
 
 Quando o Decisions não confirma o grupo, a ação, o alvo ou um valor necessário, o agente de conversa recebe o pedido original e o contexto no mesmo turno. O agente tenta resolver o pedido e pode pedir esclarecimento se precisar de mais informação.
+
+Ao pedir só para aumentar ou diminuir, o Decisions confirma a ação e o alvo. O ajuste padrão é de 1 grau na temperatura de climatização e de 10 pontos percentuais no brilho e no volume. Para os aparelhos de mídia, o catálogo inclui definir o nível de volume e, quando o volume atual está disponível, aumentar ou diminuir. Valores informados na frase continuam sujeitos à confirmação e aos limites do aparelho.
 
 ## Áudio com ElevenLabs
 

@@ -3,12 +3,12 @@
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from homeassistant.components import ai_task
 from jinja2 import Environment, TemplateError
 
-from .const import DEFAULT_DECISIONS_MIN_CONFIDENCE, DEFAULT_DECISIONS_TRIAGE_CONFIDENCE
+from .const import DEFAULT_DECISIONS_MIN_CONFIDENCE, DEFAULT_DECISIONS_TRIAGE_CONFIDENCE, DEFAULT_VOLUME_STEP
 from .conversation_shortcuts import ConversationShortcut, normalize_shortcut_sentence
 from .decision_routes import DecisionQuestion
 from .decisions import decision_values
@@ -44,8 +44,9 @@ _DYNAMIC_GROUPS = {
     "cover": ("Cortinas e persianas", "Open, close, stop or position an eligible cover."),
     "light": (
         "Iluminação",
-        "Control a specific eligible light, its brightness, color temperature, color or effect.",
+        "Control a specific eligible light, its brightness, color temperature or color.",
     ),
+    "media_player": ("Volume", "Set, raise or lower the volume of an eligible media player."),
     "select": (
         "Seletores",
         "Explicitly change an eligible select or input_select to one of its current options.",
@@ -68,7 +69,8 @@ _CHOOSE_REQUEST = (
     "available choices. Accept only a single immediate action or a query for current state. Reject conditional, "
     "scheduled, hypothetical, compound, and unrelated requests. Honor a named room "
     "or device. For an implicit target, prefer the origin room and ask if several targets "
-    "are plausible. Do not assume an unspecified number or substitute a different unit. "
+    "are plausible. Only use an unspecified amount when the evidence supplies a default increment. "
+    "Do not substitute a different unit. "
     "Honor the configured agent's meanings for scene requests: prefer a configured scene "
     "when those instructions map the request to it. A request to control an individual "
     "light or fixture belongs to lighting even if the name is colloquial, misspelled, "
@@ -77,12 +79,44 @@ _CHOOSE_REQUEST = (
     "Choose a currently listed selector option only when it matches the request. Do not "
     "convert a request for the next or previous option into an arbitrary selection. "
     "For lights, distinguish absolute brightness in percent, changes in percentage points, "
-    "color temperature in explicit kelvin, named color, and the exact name of an effect. "
+    "color temperature in explicit kelvin, and named color. Lighting effects need normal conversation. "
     "Use discrete on or off rather than toggling a switch. For fan speed, distinguish "
     "percentage from a relative amount in percentage points. A registered timer needs a "
     "named target and a duration with units when starting. Never assume a duration or its unit."
 )
 _ALTERNATIVE = re.compile(r"\b(?:ou|or)\b", re.IGNORECASE)
+_LIGHT_EFFECT = re.compile(r"\b(?:efeitos?|effects?)\b", re.IGNORECASE)
+_NON_SIMPLE_LIGHT_REQUEST = re.compile(
+    r"\b(?:e|ou|and|or|se|when|quando|depois|after|amanha|nao|not|cena|scene|"
+    r"cor|color|efeitos?|effects?|modo|kelvin|minutos?|horas?|volume|velocidade|"
+    r"temperatura|temperature|abre|abra|fecha|feche|open|close)\b"
+)
+_LIGHT_ON = re.compile(r"^(?:liga|ligue|acende|acenda|turn on|switch on)\b")
+_LIGHT_OFF = re.compile(r"^(?:desliga|desligue|apaga|apague|turn off|switch off)\b")
+_ABSOLUTE_BRIGHTNESS = re.compile(
+    r"^(?:liga|ligue|acende|acenda|coloca|coloque|deixa|deixe|define|defina|ajusta|ajuste|set)\b"
+)
+_RELATIVE_CHANGE = (
+    r"^(?:(?P<increase>aumenta|aumente|aumentar|sobe|suba|subir|increase|raise)|"
+    r"abaixa|abaixe|abaixar|baixa|baixe|baixar|diminui|diminua|diminuir|reduz|reduza|reduzir|decrease|lower)"
+    r" (?:a |o |the )?"
+)
+_RELATIVE_TEMPERATURE = re.compile(_RELATIVE_CHANGE + r"(?:temperatura|temperature)\b")
+_RELATIVE_BRIGHTNESS = re.compile(_RELATIVE_CHANGE + r"(?:brilho|brightness|luz|light|lampada|abajur)\b")
+_RELATIVE_VOLUME = re.compile(_RELATIVE_CHANGE + r"(?:volume|som|audio)\b")
+_IMPLICIT_AIR_TARGET = re.compile(
+    r"^ (?:do ar(?: condicionado)?|of the (?:ac|air conditioner))(?: aqui)?(?: em| por| by)?$"
+)
+_UNSAFE_DEFAULT = re.compile(
+    r"\b(?:e|ou|and|or|se|when|quando|depois|after|amanha|nao|not|para|pra|ate|to|"
+    r"metade|dobro|maximo|minimo|muito|bastante|efeitos?|effects?)\b"
+)
+_DEFAULT_ADJUSTMENTS = (
+    ("climate", _RELATIVE_TEMPERATURE, "temperature", 1, "degrees"),
+    ("light", _RELATIVE_BRIGHTNESS, "brightness", 10, "percent"),
+    ("media_player", _RELATIVE_VOLUME, "volume", DEFAULT_VOLUME_STEP, "percent"),
+)
+_GENERIC_RELATIVE_TARGETS = {"", "aqui", "here", "por favor", "please"}
 _SELECT_INTENT = frozenset({
     "ajusta", "ajustar", "ajuste", "altera", "alterar", "altere", "change", "coloca",
     "colocar", "coloque", "define", "defina", "definir", "muda", "mudar", "mude",
@@ -99,6 +133,8 @@ class ExpandedRoutingResult(RoutingResult):
 
     action: ExpandedAction | None = None
     value: NumericCandidate | None = None
+    default_increment: float | None = None
+
 
 def prompt_uses_decisions(prompt: str) -> bool:
     """Find reads of the decision mapping in Jinja expressions."""
@@ -162,6 +198,49 @@ def _describe(action: ExpandedAction) -> str:
 def _mention(text: str, name: str | None) -> bool:
     normalized = normalize_shortcut_sentence(name or "")
     return len(normalized) >= 3 and f" {normalized} " in f" {text} "
+
+
+def _light_operation(
+    text: str, numbers: Sequence[NumericCandidate], *, named_light: bool,
+) -> str | None:
+    """Narrow the choices only for explicit single-operation lighting requests."""
+    if _NON_SIMPLE_LIGHT_REQUEST.search(text):
+        return None
+    power_on = _LIGHT_ON.match(text)
+    power_off = _LIGHT_OFF.match(text)
+    if (power := power_on or power_off) and any(
+        word in {"liga", "ligue", "acende", "acenda", "desliga", "desligue", "apaga", "apague"}
+        for word in text[power.end():].split()
+    ):
+        return None
+    if numbers:
+        if (named_light and len(numbers) == 1 and numbers[0].unit == "percent"
+                and numbers[0].relative is not True and _ABSOLUTE_BRIGHTNESS.match(text)):
+            return "set_brightness"
+        return None
+    if "brilho" in text.split() or "brightness" in text.split():
+        return None
+    if power_on:
+        return "turn_on"
+    if power_off:
+        return "turn_off"
+    return None
+
+
+def _local_air_adjustment(
+    text: str, numbers: Sequence[NumericCandidate], choices: Sequence[ExpandedAction],
+) -> tuple[ExpandedAction, ...]:
+    """Resolve an implicit air-conditioner target only when the origin has one."""
+    if numbers and (len(numbers) != 1 or numbers[0].relative is not True):
+        return ()
+    before = normalize_shortcut_sentence(text[:numbers[0].start] if numbers else text)
+    after = normalize_shortcut_sentence(text[numbers[0].end:]) if numbers else ""
+    match = _RELATIVE_TEMPERATURE.match(before)
+    if not match or not _IMPLICIT_AIR_TARGET.fullmatch(before[match.end():]) or after:
+        return ()
+    operation = "raise_temperature" if match["increase"] else "lower_temperature"
+    local = tuple(item for item in choices if item.origin_match and item.operation == operation)
+    return local if len(local) == 1 else ()
 
 
 def _explicit_selector_request(text: str, action: ExpandedAction) -> bool:
@@ -357,6 +436,8 @@ def _evidence(
     history: Sequence[Mapping[str, object]],
     numbers: Sequence[NumericCandidate],
     tools: Sequence[Mapping[str, object]],
+    *,
+    default_increment: NumericCandidate | None = None,
 ) -> str:
     evidence = {
         "request": text,
@@ -373,6 +454,12 @@ def _evidence(
             for item in numbers
         ],
     }
+    if default_increment is not None:
+        evidence["default_increment"] = {
+            "value": default_increment.value,
+            "unit": default_increment.unit,
+            "relative": True,
+        }
     return json.dumps(evidence, ensure_ascii=False)
 
 
@@ -404,7 +491,7 @@ async def async_route_expanded(
     names = {name for action in actions for name in (action.name, *action.aliases)}
     names.update(
         action.option for action in actions
-        if action.operation in ("select_option", "set_light_effect")
+        if action.operation == "select_option"
         and action.option and any(c.isalpha() for c in action.option)
     )
     numbers = extract_numeric_candidates(text, entity_names=names)[:_MAX_NUMBERS]
@@ -416,6 +503,7 @@ async def async_route_expanded(
         ("cover", {"percent"}),
         ("climate", {"degrees", "celsius", "fahrenheit"}),
         ("light", {"percent", "kelvin"}),
+        ("media_player", {"percent"}),
         ("input_number", {"percent", "degrees", "celsius", "fahrenheit", "kelvin"}),
         ("fan", {"percent"}),
         ("timer", TIMER_DURATION_UNITS),
@@ -441,11 +529,31 @@ async def async_route_expanded(
                 available["light"] = options
             else:
                 available.pop("light")
-    evidence = _evidence(text, prompt, origin, origin_area, history, numbers, tools)
+    normalized = normalize_shortcut_sentence(text)
+    default_group = default_operation = None
+    default_candidate = None
+    generic_target = False
+    if not numbers and not _UNSAFE_DEFAULT.search(normalized):
+        for key, pattern, operation, amount, unit in _DEFAULT_ADJUSTMENTS:
+            if match := pattern.match(normalized):
+                default_group = key
+                default_operation = f"{'raise' if match['increase'] else 'lower'}_{operation}"
+                default_candidate = NumericCandidate("default_increment", amount, unit, "", 0, 0, True)
+                generic_target = normalized[match.end():].strip() in _GENERIC_RELATIVE_TARGETS
+                break
     groups, custom, criteria, direct, labels = routing_groups(shortcuts, routes)
     for key in available:
         labels[key], description = _DYNAMIC_GROUPS[key]
         criteria[key] = description
+    named_light = len({
+        item.entity_id for item in available.get("light", ())
+        if any(_mention(normalized, name) for name in (item.name, *item.aliases))
+    }) == 1
+    light_operation = _light_operation(normalized, numbers, named_light=named_light)
+    if default_group in criteria:
+        criteria = {default_group: criteria[default_group]}
+    elif named_light and light_operation:
+        criteria = {"light": criteria["light"]}
     if not criteria:
         return result
     result.triage_labels = labels | {FALLBACK_CHOICE: "Conversa normal"}
@@ -455,12 +563,16 @@ async def async_route_expanded(
         key = TRIAGE_QUESTION if start == 0 else f"{TRIAGE_QUESTION}_{start}"
         triage[key] = _choice(
             _CHOOSE_REQUEST + " Choose the group based on the requested operation. "
+            "An explicit request to switch an individual light on or off belongs to lighting. "
             "Leave exact target matching to the action question. If the matching group "
             "is unavailable, continue normal conversation.",
             dict(entries[start:start + _MAX_GROUPS_PER_QUESTION])
             | {FALLBACK_CHOICE: "Use the normal conversation agent."},
         )
-    triage_evidence = _evidence(text, prompt, origin, origin_area, history, (), tools)
+    triage_evidence = _evidence(
+        text, prompt, origin, origin_area, history, (), tools,
+        default_increment=default_candidate,
+    )
     first = await evaluate(triage_evidence, triage)
     result.calls = 1
     selected_groups = []
@@ -476,6 +588,12 @@ async def async_route_expanded(
     group, result.triage_probability = selected_groups[0]
     result.group = result.triage_choice = labels[group]
     result.group_probability = result.triage_probability
+    if group != default_group:
+        default_candidate = default_operation = None
+    evidence = _evidence(
+        text, prompt, origin, origin_area, history, numbers, tools,
+        default_increment=default_candidate,
+    )
     if group not in available:
         if group in direct and result.triage_probability >= min_probability:
             result.route, result.probability = direct[group], result.triage_probability
@@ -500,7 +618,21 @@ async def async_route_expanded(
         result.calls += 1
         return result
 
+    if group == "light" and _LIGHT_EFFECT.search(text):
+        return result
     choices = available[group]
+    if group == "climate":
+        choices = _local_air_adjustment(text, numbers, choices) or choices
+    if group == "light" and light_operation:
+        choices = tuple(item for item in choices if item.operation == light_operation)
+    if default_operation:
+        choices = tuple(item for item in choices if item.operation == default_operation)
+        if generic_target:
+            local = tuple(item for item in choices if item.origin_match)
+            if len(local) == 1:
+                choices = local
+    if not choices:
+        return result
     action_questions = _action_questions(group, choices)
     questions = {key: question for key, (_, question) in action_questions.items()}
     if numbers and not has_alternatives and any(item.parameter is not None for item in choices):
@@ -520,9 +652,13 @@ async def async_route_expanded(
         return result
 
     value = _confirmed_value(numbers, detail.get(_VALUE), min_probability)
+    if default_candidate is not None and action.parameter is not None:
+        value = replace(default_candidate, value=min(default_candidate.value, action.parameter.maximum))
     if action.parameter is not None and (value is None or not _compatible_value(action, value)):
         return result
     result.action = action
     result.value = value if action.parameter is not None else None
     result.probability = probability
+    if default_candidate is not None and value is not None:
+        result.default_increment = default_candidate.value
     return result
