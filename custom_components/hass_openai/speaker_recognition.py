@@ -9,11 +9,12 @@ from struct import iter_unpack
 from typing import Any
 from uuid import uuid4
 import wave
+from weakref import finalize
 
 from aiohttp import ClientError, ClientTimeout
 from yarl import URL
 
-from homeassistant.components import stt
+from homeassistant.components import conversation, stt
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
@@ -27,6 +28,7 @@ _MIN_BYTES = _RATE  # Let the server reject undersized or low-confidence samples
 _MIN_ENERGY = 150**2
 _IDENTIFY_TIMEOUT = ClientTimeout(total=2)
 _SAMPLES_KEY = "hass_openai_recent_speaker_samples"
+_CONVERSATION_SPEAKERS_KEY = "hass_openai_conversation_speakers"
 _MAX_RECENT_SAMPLES = 32
 _SAMPLE_TTL = 600
 CONF_SPEAKER_HISTORY_SAMPLES = "speaker_history_samples"
@@ -52,6 +54,23 @@ def take_speaker(text: str) -> SpeakerRecognition | None:
     result = _current.get()
     _current.set(None)
     return result if result is not None and result.text == text.strip() else None
+
+
+def previous_speaker_name(
+    chat_log: conversation.ChatLog,
+    profile_id: str,
+    user_id: str | None,
+    current_name: str | None,
+) -> str | None:
+    """Keep the most recent voice match for the lifetime of this chat log."""
+    names = chat_log.hass.data.setdefault(_CONVERSATION_SPEAKERS_KEY, {})
+    key = (id(chat_log), profile_id, user_id)
+    previous_name = names.get(key)
+    if current_name:
+        if previous_name is None:
+            finalize(chat_log, names.pop, key, None)
+        names[key] = current_name
+    return previous_name
 
 
 def _supports_recognition(metadata: stt.SpeechMetadata) -> bool:

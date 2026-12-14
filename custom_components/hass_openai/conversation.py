@@ -79,6 +79,7 @@ from .routing_choices import TRIAGE_QUESTION, RoutingResult, async_route_request
 from .speaker_recognition import (
     CONF_SPEAKER_HISTORY_SAMPLES,
     SpeakerRecognition,
+    previous_speaker_name,
     remember_speaker_sample,
     take_speaker,
 )
@@ -102,20 +103,37 @@ _CORE_ASSIST_CONTEXT = re.compile(
     re.MULTILINE,
 )
 
-def _speaker_prompt(speaker: SpeakerRecognition | None) -> str:
-    """Give the model the local speaker recognition result for this turn."""
-    if speaker is None:
-        return ""
-    if not speaker.name:
-        return (
-            "Local voice recognition did not identify the current speaker. "
-            "Do not infer a voice match from an earlier turn."
+def _speaker_prompt(
+    speaker: SpeakerRecognition | None, previous_name: str | None = None,
+) -> str:
+    """Distinguish the current recognition result from an earlier voice match."""
+    if speaker is not None and speaker.name:
+        current = (
+            "Local voice recognition matched the current speaker to the enrolled voice "
+            + json.dumps(speaker.name, ensure_ascii=False)
+            + ". Use this name for the current speaker."
         )
+    elif speaker is not None or previous_name:
+        current = (
+            "Local voice recognition did not identify the current speaker."
+            if speaker is not None
+            else "No voice recognition result was available for the current turn."
+        )
+        current += " Treat the current speaker as unknown based on voice."
+    else:
+        return ""
+
+    earlier = (
+        " Earlier in this conversation, the most recent successful local voice recognition "
+        "matched " + json.dumps(previous_name, ensure_ascii=False)
+        + ". This previous match explains where that name came from if asked. "
+        "It does not identify the current speaker."
+        if previous_name else ""
+    )
     return (
-        "Local voice recognition matched the current speaker to the enrolled voice "
-        + json.dumps(speaker.name, ensure_ascii=False)
-        + ". Use this name for the current speaker. If the speaker asks who they are, "
-        "say whose voice was recognized. Mention authentication only if explicitly relevant."
+        current + earlier
+        + " When asked about speaker recognition, report these results directly. "
+        "Mention authentication only if explicitly relevant."
     )
 
 
@@ -248,6 +266,10 @@ class OpenAIConversationEntity(
         routes = ()
         shortcuts = ()
         request_user_id = llm_context.context.user_id if llm_context.context else None
+        earlier_speaker = previous_speaker_name(
+            chat_log, self.subentry.subentry_id, request_user_id,
+            speaker.name if speaker is not None else None,
+        )
         if user_input.text.strip():
             try:
                 routes = async_eligible_decision_questions(
@@ -348,7 +370,7 @@ class OpenAIConversationEntity(
         origin = "\n\n".join(filter(None, (
             async_origin_instructions(self.hass, options, user_input.device_id),
             async_voice_conversation_instructions(self.hass, self.entry),
-            _speaker_prompt(speaker),
+            _speaker_prompt(speaker, earlier_speaker),
         )))
         voice_progress = (
             _VOICE_PROGRESS_INSTRUCTIONS

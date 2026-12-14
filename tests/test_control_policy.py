@@ -174,7 +174,7 @@ class ControlPolicyTest(IsolatedAsyncioTestCase):
             CONF_LLM_HASS_API: [llm.LLM_API_ASSIST],
         }
         agent = SimpleNamespace(
-            hass=self.hass, subentry=SimpleNamespace(data=options), entry=None,
+            hass=self.hass, subentry=SimpleNamespace(data=options, subentry_id="agent"), entry=None,
             _async_handle_chat_log=AsyncMock(),
         )
         user_input = SimpleNamespace(
@@ -182,7 +182,7 @@ class ControlPolicyTest(IsolatedAsyncioTestCase):
             as_llm_context=lambda _: self.context,
         )
         chat_log = SimpleNamespace(
-            content=[SimpleNamespace(content="normal prompt")], llm_api=object(),
+            hass=self.hass, content=[SimpleNamespace(content="normal prompt")], llm_api=object(),
             async_provide_llm_data=AsyncMock(),
         )
         with (
@@ -232,7 +232,7 @@ class ControlPolicyTest(IsolatedAsyncioTestCase):
             CONF_EXPANDED_DECISIONS: {CONF_DECISIONS_ENABLED: True},
         }
         agent = SimpleNamespace(
-            hass=self.hass, subentry=SimpleNamespace(data=options), entry=None,
+            hass=self.hass, subentry=SimpleNamespace(data=options, subentry_id="agent"), entry=None,
             _render_instructions=lambda *_: "Rendered Jinja",
             _async_get_decision_answers=AsyncMock(),
             _async_expanded_route=AsyncMock(return_value=None),
@@ -242,7 +242,7 @@ class ControlPolicyTest(IsolatedAsyncioTestCase):
             text=text, device_id="speaker", satellite_id=None, extra_system_prompt="Extra context",
             as_llm_context=lambda _: self.context,
         )
-        chat_log = SimpleNamespace(conversation_id="test", content=[
+        chat_log = SimpleNamespace(hass=self.hass, conversation_id="test", content=[
             conversation.SystemContent(content=""),
             conversation.UserContent(content="A pergunta anterior"),
             conversation.UserContent(content=text),

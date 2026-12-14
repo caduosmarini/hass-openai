@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
-from homeassistant.components import stt
+from homeassistant.components import conversation, stt
 
 from custom_components.hass_openai import speaker_enrollment, speaker_recognition
 from custom_components.hass_openai.const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
@@ -32,6 +32,24 @@ class SpeakerRecognitionTest(IsolatedAsyncioTestCase):
         self.assertIn("did not identify the current speaker", _speaker_prompt(unknown))
         self.assertNotIn("Cadu", _speaker_prompt(unknown))
         self.assertEqual(_speaker_prompt(None), "")
+
+    def test_followups_know_where_an_earlier_voice_match_came_from(self):
+        hass = SimpleNamespace(data={})
+        chat = conversation.ChatLog(hass, "first-conversation")
+        recognized = speaker_recognition.SpeakerRecognition(_TEXT, "cadu", "Cadu")
+        previous = speaker_recognition.previous_speaker_name
+        self.assertIsNone(previous(chat, "agent", "user", recognized.name))
+
+        for followup in (None, speaker_recognition.SpeakerRecognition("me chamou por quê?")):
+            prompt = _speaker_prompt(followup, previous(chat, "agent", "user", None))
+            self.assertIn('local voice recognition matched "Cadu"', prompt)
+            self.assertIn("Treat the current speaker as unknown", prompt)
+            self.assertNotIn("Use this name for the current speaker", prompt)
+
+        self.assertIsNone(previous(chat, "agent", "different-user", None))
+        self.assertIsNone(previous(chat, "another-agent", "user", None))
+        next_chat = conversation.ChatLog(hass, "next-conversation")
+        self.assertIsNone(previous(next_chat, "agent", "user", None))
 
     async def _transcribe(self, recognition_started: asyncio.Event, *, enabled: bool = True):
         async def stream():
