@@ -38,6 +38,7 @@ from openai.types.responses import (
     ResponseReasoningSummaryTextDeltaEvent,
     ResponseStreamEvent,
     ResponseTextDeltaEvent,
+    ResponseWebSearchCallInProgressEvent,
     ToolChoiceTypesParam,
     ToolParam,
     WebSearchToolParam,
@@ -286,12 +287,17 @@ async def _transform_stream(  # noqa: C901 - This is complex, but better to have
     chat_log: conversation.ChatLog,
     stream: AsyncStream[ResponseStreamEvent],
     remove_citations: bool = False,
+    *,
+    voice_web_progress: bool = False,
 ) -> AsyncGenerator[
     conversation.AssistantContentDeltaDict | conversation.ToolResultContentDeltaDict
 ]:
     """Transform an OpenAI delta stream into HA format."""
     last_summary_index = None
     last_role: Literal["assistant", "tool_result"] | None = None
+    has_public_text = False
+    public_text_tail = ""
+    web_searches: dict[str, llm.ToolInput] = {}
 
     # Non-reasoning models don't follow our request to remove citations, so we remove
     # them manually here. They always follow the same pattern: the citation is always
@@ -302,6 +308,27 @@ async def _transform_stream(  # noqa: C901 - This is complex, but better to have
 
     async for event in stream:
         LOGGER.debug("Received event: %s", event)
+
+        if voice_web_progress and has_public_text and last_role == "assistant":
+            web_search_id = None
+            if isinstance(event, ResponseWebSearchCallInProgressEvent):
+                web_search_id = event.item_id
+            elif (isinstance(event, ResponseOutputItemAddedEvent)
+                  and isinstance(event.item, ResponseFunctionWebSearch)
+                  and event.item.status in ("in_progress", "searching")):
+                web_search_id = event.item.id
+            if web_search_id and web_search_id not in web_searches:
+                # Assist starts audio on a tool call after public model text.
+                # Separate that text from the answer even when it is a short sentence.
+                if public_text_tail != "\n\n":
+                    yield {"content": "\n\n"}
+                    public_text_tail = "\n\n"
+                tool = llm.ToolInput(
+                    id=web_search_id, tool_name="web_search_call", tool_args={}, external=True,
+                )
+                web_searches[web_search_id] = tool
+                yield {"tool_calls": [tool]}
+                continue
 
         if isinstance(event, ResponseOutputItemAddedEvent):
             if isinstance(event.item, ResponseFunctionToolCall):
@@ -365,20 +392,18 @@ async def _transform_stream(  # noqa: C901 - This is complex, but better to have
                 }
                 last_role = "tool_result"
             elif isinstance(event.item, ResponseFunctionWebSearch):
-                yield {
-                    "tool_calls": [
-                        llm.ToolInput(
-                            id=event.item.id,
-                            tool_name="web_search_call",
-                            tool_args={
-                                "action": event.item.action.to_dict()
-                                if event.item.action
-                                else None,
-                            },
-                            external=True,
-                        )
-                    ]
-                }
+                action = event.item.action.to_dict() if event.item.action else None
+                if (tool := web_searches.pop(event.item.id, None)) is not None:
+                    tool.tool_args["action"] = action
+                else:
+                    yield {
+                        "tool_calls": [
+                            llm.ToolInput(
+                                id=event.item.id, tool_name="web_search_call",
+                                tool_args={"action": action}, external=True,
+                            )
+                        ]
+                    }
                 yield {
                     "role": "tool_result",
                     "tool_call_id": event.item.id,
@@ -413,6 +438,9 @@ async def _transform_stream(  # noqa: C901 - This is complex, but better to have
                     remove_parentheses = True
                 data = data[:match_start] + data[match_end:]
             if data:
+                if voice_web_progress:
+                    has_public_text = has_public_text or bool(data.strip())
+                    public_text_tail = (public_text_tail + data)[-2:]
                 yield {"content": data}
         elif isinstance(event, ResponseReasoningSummaryTextDeltaEvent):
             # OpenAI can output several reasoning summaries
@@ -540,6 +568,7 @@ class OpenAIBaseLLMEntity(Entity):
         *,
         origin_instructions: str = "",
         system_prompt: str | None = None,
+        voice_web_progress: bool = False,
     ) -> None:
         """Generate an answer for the chat log."""
         options = self.subentry.data
@@ -757,7 +786,10 @@ class OpenAIBaseLLMEntity(Entity):
 
                 content_stream = chat_log.async_add_delta_content_stream(
                     self.entity_id,
-                    _transform_stream(chat_log, stream, remove_citations),
+                    _transform_stream(
+                        chat_log, stream, remove_citations,
+                        voice_web_progress=voice_web_progress,
+                    ),
                 )
                 messages.extend(
                     _convert_content_to_param(

@@ -34,6 +34,7 @@ from .const import (
     CONF_EXPANDED_DECISIONS_ROUND_TIES_UP,
     CONF_PRELOAD_ASSIST_ENTITIES,
     CONF_SHORTCUTS_ENABLED,
+    CONF_WEB_SEARCH,
     DEFAULT_DECISIONS_MIN_CONFIDENCE,
     DEFAULT_DECISIONS_TRIAGE_CONFIDENCE,
     DOMAIN,
@@ -82,7 +83,7 @@ _LOGGER = logging.getLogger(__name__)
 _DECISIONS_TIMEOUT = 3
 _TURN_PROMPT_PLACEHOLDER = "__HASS_OPENAI_TURN_INSTRUCTIONS__"
 _VOICE_PROGRESS_INSTRUCTIONS = (
-    "If a Home Assistant tool is expected to take time, you may first say one short "
+    "If a web search or Home Assistant tool is expected to take time, you may first say one short "
     "sentence in the user's language about what you are about to do. End that public "
     "text with two actual newline characters (a blank line), then call the tool in "
     "the same turn. After the tool returns, give a short final reply based on its "
@@ -317,7 +318,9 @@ class OpenAIConversationEntity(
         )))
         voice_progress = (
             _VOICE_PROGRESS_INSTRUCTIONS
-            if user_input.satellite_id and chat_log.llm_api and chat_log.llm_api.tools else ""
+            if user_input.satellite_id and (
+                options.get(CONF_WEB_SEARCH) or (chat_log.llm_api and chat_log.llm_api.tools)
+            ) else ""
         )
         system_prompt = None
         if render_per_turn or preload_assist:
@@ -435,6 +438,7 @@ class OpenAIConversationEntity(
                 chat_log,
                 origin_instructions=origin,
                 system_prompt=system_prompt,
+                voice_web_progress=bool(user_input.satellite_id),
             )
         except HomeAssistantError as err:
             if failure is None:
