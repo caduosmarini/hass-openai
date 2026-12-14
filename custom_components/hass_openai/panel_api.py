@@ -149,7 +149,6 @@ from .expanded_actions import (
     async_plan_expanded_action,
     expanded_action_display,
 )
-from .expanded_clarification import async_phrase_expanded_clarification
 from .expanded_routing import async_prepare_expanded_prompt, async_route_expanded
 from .instructions import (
     async_conversation_instructions,
@@ -1055,18 +1054,11 @@ async def _async_classify_preview(
         result = await async_route_expanded(
             text, shortcuts, routes, actions, evaluate,
             prompt=instructions + context_prompt, origin=origin, tools=tools,
-            origin_area=area_name, language=hass.config.language,
+            origin_area=area_name,
             known_areas=async_expanded_area_names(hass),
             min_probability=min_confidence / 100,
             triage_min_probability=triage_confidence / 100,
         )
-        if result.clarification:
-            generated = await async_phrase_expanded_clarification(
-                hass, entry, options, hass.config.language,
-                result.clarification, result.clarification_context,
-            )
-            expanded_result["clarification"] = generated or result.clarification
-            expanded_result["clarification_source"] = "llm" if generated else "local"
         if result.action is not None:
             value = result.value
             plan = await async_plan_expanded_action(
@@ -1128,8 +1120,6 @@ async def _async_classify_preview(
     if use_expanded and result.action is not None:
         selection = expanded_action_display(result.action)
         status = "invalid_action" if "validation_error" in expanded_result else "selected"
-    elif "clarification" in expanded_result:
-        status = "clarification"
     elif not routes and not shortcuts and not actions and status == "fallback":
         status = "no_options"
     return {

@@ -2230,7 +2230,6 @@ class HassOpenAIPanel extends HTMLElement {
     const outcome = {
       selected: readOnly ? "Consulta que seria feita · Somente leitura" : "Opção que seria aplicada",
       blocked: "A ação seria bloqueada pelas permissões da origem.",
-      clarification: "O Assist pediria esclarecimento.",
       invalid_action: "A ação selecionada não passou pela validação.",
       fallback: "Seguiria para a conversa normal.",
       no_options: "Nenhuma opção do Decisions se aplica à origem escolhida.",
@@ -2284,9 +2283,6 @@ class HassOpenAIPanel extends HTMLElement {
         decision.selection ? el("p", {}, decision.selection.name,
           decision.selection.action_label ? " · " + decision.selection.action_label : "",
           probability ? ` · ${probability}` : "", blocked(decision.selection)) : null,
-        decision.clarification ? el("p", {},
-          decision.clarification_source === "llm" ? "Pergunta do LLM · " : "Pergunta do Assist · ",
-          decision.clarification) : null,
         decision.validation_error ? el("p", {class: "failure"}, decision.validation_error) : null,
         readOnly && !selectionBlocked && observed != null ? el("p", {}, "Leitura atual · ", observed) : null,
         !readOnly && !selectionBlocked && decision.applied_value != null

@@ -233,9 +233,9 @@ class ControlPolicyTest(IsolatedAsyncioTestCase):
         }
         agent = SimpleNamespace(
             hass=self.hass, subentry=SimpleNamespace(data=options), entry=None,
-            _expanded_pending={}, _render_instructions=lambda *_: "Rendered Jinja",
+            _render_instructions=lambda *_: "Rendered Jinja",
             _async_get_decision_answers=AsyncMock(),
-            _async_expanded_route=AsyncMock(return_value=(None, None)),
+            _async_expanded_route=AsyncMock(return_value=None),
             _async_handle_chat_log=AsyncMock(),
         )
         user_input = SimpleNamespace(

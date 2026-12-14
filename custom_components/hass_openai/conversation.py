@@ -2,12 +2,10 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
 from functools import partial
 import json
 import logging
 import re
-from time import monotonic
 from typing import Literal, cast, override
 
 from homeassistant.auth.permissions.const import POLICY_READ
@@ -69,12 +67,7 @@ from .expanded_actions import (
     async_expanded_actions,
     async_expanded_area_names,
 )
-from .expanded_clarification import async_phrase_expanded_clarification
-from .expanded_routing import (
-    PendingExpandedDecision,
-    async_prepare_expanded_prompt,
-    async_route_expanded,
-)
+from .expanded_routing import async_prepare_expanded_prompt, async_route_expanded
 from .instructions import (
     async_conversation_instructions,
     async_origin_area_name,
@@ -87,8 +80,6 @@ from .voice_profiles import async_voice_conversation_instructions
 PARALLEL_UPDATES = 0
 _LOGGER = logging.getLogger(__name__)
 _DECISIONS_TIMEOUT = 3
-_CLARIFICATION_TIMEOUT = 120
-_MAX_PENDING_CLARIFICATIONS = 32
 _TURN_PROMPT_PLACEHOLDER = "__HASS_OPENAI_TURN_INSTRUCTIONS__"
 _VOICE_PROGRESS_INSTRUCTIONS = (
     "If a Home Assistant tool is expected to take time, you may first say one short "
@@ -114,18 +105,6 @@ def _with_assist_snapshot(prompt: str, api_prompt: str, snapshot: str) -> str:
         if f"\n{api_prompt}" in prompt:
             return prompt.replace(f"\n{api_prompt}", f"\n{api_prompt_with_snapshot}", 1)
     return f"{prompt}\n\n{snapshot}"
-
-
-type ClarificationKey = tuple[str, str | None, str | None]
-
-
-@dataclass(frozen=True, slots=True)
-class ExpandedClarification:
-    """Retain the prompt and candidates while the Assist waits for a reply."""
-
-    decision: PendingExpandedDecision
-    prompt: str
-    expires_at: float
 
 
 async def async_setup_entry(
@@ -156,7 +135,6 @@ class OpenAIConversationEntity(
     def __init__(self, entry: OpenAIConfigEntry, subentry: ConfigSubentry) -> None:
         """Initialize the agent."""
         super().__init__(entry, subentry)
-        self._expanded_pending: dict[ClarificationKey, ExpandedClarification] = {}
         if self.subentry.data.get(CONF_LLM_HASS_API):
             self._attr_supported_features = (
                 conversation.ConversationEntityFeature.CONTROL
@@ -236,11 +214,6 @@ class OpenAIConversationEntity(
         routes = ()
         shortcuts = ()
         request_user_id = llm_context.context.user_id if llm_context.context else None
-        clarification_key = None
-        pending = None
-        if expanded:
-            clarification_key = (chat_log.conversation_id, request_user_id, user_input.device_id)
-            pending = self._expanded_pending.pop(clarification_key, None)
         if user_input.text.strip():
             try:
                 routes = async_eligible_decision_questions(
@@ -377,35 +350,27 @@ class OpenAIConversationEntity(
                     for tool in chat_log.llm_api.tools
                 ] if chat_log.llm_api else []
                 base_context = core_prompt.removeprefix(_TURN_PROMPT_PLACEHOLDER)
-                if pending and pending.expires_at > monotonic() and not matches:
-                    instructions = pending.prompt
-                else:
-                    pending = None
-                    questions = self._decision_questions(question_rows) if evaluate else {}
-                    instructions = await async_prepare_expanded_prompt(
-                        user_input.text, prompt, decisions_origin, area, questions,
-                        partial(self._async_get_decision_answers, trace=trace),
-                        lambda values: self._render_instructions(
-                            prompt, llm_context, values, user.name if user is not None else None
-                        ),
-                        context_prompt=base_context, history=history, tools=tools,
-                    )
+                questions = self._decision_questions(question_rows) if evaluate else {}
+                instructions = await async_prepare_expanded_prompt(
+                    user_input.text, prompt, decisions_origin, area, questions,
+                    partial(self._async_get_decision_answers, trace=trace),
+                    lambda values: self._render_instructions(
+                        prompt, llm_context, values, user.name if user is not None else None
+                    ),
+                    context_prompt=base_context, history=history, tools=tools,
+                )
                 core_prompt = instructions + base_context
                 if not matches and user_input.text.strip():
-                    response, question = await self._async_expanded_route(
+                    response = await self._async_expanded_route(
                         user_input, routes, shortcuts, shortcut_settings, llm_apis,
-                        core_prompt, decisions_origin, area, pending,
+                        core_prompt, decisions_origin, area,
                         expanded_settings.get(CONF_EXPANDED_DECISIONS_ROUND_TIES_UP, False),
                         trace, history=history, tools=tools, control_policy=control_policy,
                     )
-                    if question is not None and clarification_key is not None:
-                        self._remember_expanded_clarification(clarification_key, question, instructions)
                     if isinstance(response, ActionFailure):
                         failure = response
                     elif response is not None:
-                        return self._record_direct_response(
-                            chat_log, response, continue_conversation=question is not None
-                        )
+                        return self._record_direct_response(chat_log, response)
             elif render_per_turn:
                 if evaluate and decisions is None:
                     decisions = await self._async_get_decisions(user_input.text, question_rows, trace)
@@ -504,7 +469,6 @@ class OpenAIConversationEntity(
 
     def _record_direct_response(
         self, chat_log: conversation.ChatLog, response: intent.IntentResponse,
-        *, continue_conversation: bool = False,
     ) -> conversation.ConversationResult:
         """Record a local outcome as an ordinary turn so follow-ups can use it."""
         speech = response.speech.get("plain", {}).get("speech", "")
@@ -514,21 +478,6 @@ class OpenAIConversationEntity(
         return conversation.ConversationResult(
             response=response,
             conversation_id=chat_log.conversation_id,
-            continue_conversation=continue_conversation,
-        )
-
-    def _remember_expanded_clarification(
-        self, key: ClarificationKey, pending: PendingExpandedDecision, prompt: str
-    ) -> None:
-        now = monotonic()
-        self._expanded_pending = {
-            item: current for item, current in self._expanded_pending.items()
-            if current.expires_at > now
-        }
-        while len(self._expanded_pending) >= _MAX_PENDING_CLARIFICATIONS:
-            self._expanded_pending.pop(next(iter(self._expanded_pending)))
-        self._expanded_pending[key] = ExpandedClarification(
-            pending, prompt, now + _CLARIFICATION_TIMEOUT
         )
 
     async def _async_expanded_route(
@@ -541,14 +490,13 @@ class OpenAIConversationEntity(
         prompt: str,
         origin: str,
         area: str | None,
-        pending: ExpandedClarification | None,
         round_ties_up: bool,
         trace: ConversationTrace | None,
         *,
         history: Sequence[Mapping[str, object]],
         tools: Sequence[Mapping[str, object]],
         control_policy: OriginControlPolicy | None = None,
-    ) -> tuple[intent.IntentResponse | ActionFailure | None, PendingExpandedDecision | None]:
+    ) -> intent.IntentResponse | ActionFailure | None:
         """Gather eligible options and act only on an accepted selection."""
         device_id, user_id = user_input.device_id, user_input.context.user_id
         shortcuts = await async_classifiable_shortcuts(
@@ -565,11 +513,10 @@ class OpenAIConversationEntity(
         result = await async_route_expanded(
             user_input.text, shortcuts, routes, actions,
             self._routing_evaluator(trace, triage_minimum, action_minimum),
-            prompt=prompt, origin=origin, origin_area=area, language=language, history=history,
+            prompt=prompt, origin=origin, origin_area=area, history=history,
             tools=tools,
             known_areas=async_expanded_area_names(self.hass) if actions else None,
             triage_min_probability=triage_minimum, min_probability=action_minimum,
-            pending=pending.decision if pending else None,
         )
         if trace:
             self._record_triage(trace, result)
@@ -577,21 +524,8 @@ class OpenAIConversationEntity(
             trace.step(
                 "expanded_decision", name=selected.name if selected else None,
                 calls=result.calls, probability=result.probability,
-                outcome="clarify" if result.pending else "selected" if selected else "fallback",
+                outcome="selected" if selected else "fallback",
             )
-        if result.clarification:
-            if trace:
-                trace.step("clarification", outcome="started")
-            generated = await async_phrase_expanded_clarification(
-                self.hass, self.entry, self.subentry.data, language,
-                result.clarification, result.clarification_context,
-            )
-            if trace:
-                trace.step("clarification", outcome="llm" if generated else "local")
-            response = intent.IntentResponse(language)
-            response.response_type = intent.IntentResponseType.QUERY_ANSWER
-            response.async_set_speech(generated or result.clarification)
-            return response, result.pending
         if result.route is not None:
             response = await async_execute_conversation_route(
                 self.hass, user_input, result.route, control_policy=control_policy,
@@ -614,16 +548,16 @@ class OpenAIConversationEntity(
                      else "Não consegui aplicar essa ação.")
                     if language.lower().startswith("pt") else "I could not confirm the action.",
                 )
-                return response, None
+                return response
             response = intent.IntentResponse(language)
             if result.action.read_only:
                 response.response_type = intent.IntentResponseType.QUERY_ANSWER
             response.async_set_speech(execution.speech)
         else:
-            return None, None
+            return None
         if trace:
             self._record_action(trace, response)
-        return response, None
+        return response
 
     async def _async_route(
         self,

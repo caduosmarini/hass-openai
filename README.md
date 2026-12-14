@@ -171,7 +171,7 @@ Para operar uma entidade `timer`, mencione o nome dela. O catálogo pode oferece
 
 O agente tenta primeiro as frases exatas. Para os demais pedidos, prepara o prompt Jinja antes da triagem. A triagem e a confirmação recebem o contexto do agente de conversa, incluindo as instruções do Assist, o inventário conforme a configuração e as permissões da origem, e o histórico da conversa. A primeira chamada de classificação escolhe o grupo. Na segunda, quando necessária, as opções de ação e alvo são as do grupo escolhido e o Decisions confirma também o valor entre os números extraídos da frase. A integração aplica os limites e o passo do aparelho depois da confirmação.
 
-Quando o Decisions identifica uma dúvida específica, o modelo de conversa formula a pergunta usando o que já foi confirmado e as opções disponíveis. Se o modelo estiver indisponível, o Assist usa uma pergunta local. A próxima resposta retoma a confirmação sem repetir a triagem. Quando o Decisions só consegue pedir um esclarecimento genérico sobre a ação ou o alvo, o agente de conversa recebe o pedido original e tenta resolvê-lo no mesmo turno.
+Quando o Decisions não confirma o grupo, a ação, o alvo ou um valor necessário, o agente de conversa recebe o pedido original e o contexto no mesmo turno. O agente tenta resolver o pedido e pode pedir esclarecimento se precisar de mais informação.
 
 ## Áudio com ElevenLabs
 
