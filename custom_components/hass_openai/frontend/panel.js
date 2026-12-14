@@ -2241,7 +2241,7 @@ class HassOpenAIPanel extends HTMLElement {
     const probability = typeof decision?.probability === "number" ? percent.format(decision.probability) : "";
     const calls = (decision?.call_details ?? []).map((call, index) => {
       const title = {prompt: "Preparar prompt", triage: "Triagem"}[call.stage]
-        ?? ["Escolha da ação", decision.group].filter(Boolean).join(" · ");
+        ?? ["Escolha da ação e do alvo", decision.group].filter(Boolean).join(" · ");
       const error = {timeout: "Tempo limite atingido.", error: "Erro ao consultar o Decisions."}[call.status];
       return el("div", {}, el("h4", {}, `Chamada ${index + 1} · ${title}`), error ? el("p", {}, error) :
         call.questions.map(({name, choice, options, truth_probability: truthProbability}) => {
@@ -2284,7 +2284,9 @@ class HassOpenAIPanel extends HTMLElement {
         decision.selection ? el("p", {}, decision.selection.name,
           decision.selection.action_label ? " · " + decision.selection.action_label : "",
           probability ? ` · ${probability}` : "", blocked(decision.selection)) : null,
-        decision.clarification ? el("p", {}, decision.clarification) : null,
+        decision.clarification ? el("p", {},
+          decision.clarification_source === "llm" ? "Pergunta do LLM · " : "Pergunta do Assist · ",
+          decision.clarification) : null,
         decision.validation_error ? el("p", {class: "failure"}, decision.validation_error) : null,
         readOnly && !selectionBlocked && observed != null ? el("p", {}, "Leitura atual · ", observed) : null,
         !readOnly && !selectionBlocked && decision.applied_value != null

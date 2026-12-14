@@ -169,7 +169,9 @@ Para usar um seletor (`select` ou `input_select`), nomeie o controle e a opção
 
 Para operar uma entidade `timer`, mencione o nome dela. O catálogo pode oferecer início com duração explícita, pausa, cancelamento ou consulta de tempo restante. Um pedido genérico de temporizador continua disponível pelo mecanismo nativo do Assist.
 
-O agente tenta primeiro as frases exatas. Para os demais pedidos, prepara o prompt Jinja e compartilha o resultado nas chamadas de triagem e confirmação. O Decisions escolhe valores entre os números extraídos da frase. A integração aplica os limites e o passo do aparelho depois da confirmação. Se houver dúvida sobre o alvo ou o valor, o Assist pergunta e usa a próxima resposta para concluir a seleção.
+O agente tenta primeiro as frases exatas. Para os demais pedidos, prepara o prompt Jinja antes da triagem. A primeira chamada ao Decisions escolhe o grupo. Na segunda, quando necessária, o Decisions recebe as ações e os alvos desse grupo e confirma também o valor entre os números extraídos da frase. A integração aplica os limites e o passo do aparelho depois da confirmação.
+
+Quando o Decisions pede esclarecimento, o modelo de conversa formula uma pergunta usando o que já foi confirmado e as opções disponíveis. Se o modelo estiver indisponível, o Assist usa uma pergunta local. A próxima resposta retoma a confirmação sem repetir a triagem.
 
 ## Áudio com ElevenLabs
 

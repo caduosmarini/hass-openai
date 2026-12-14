@@ -147,6 +147,7 @@ from .expanded_actions import (
     async_plan_expanded_action,
     expanded_action_display,
 )
+from .expanded_clarification import async_phrase_expanded_clarification
 from .expanded_routing import async_prepare_expanded_prompt, async_route_expanded
 from .instructions import (
     async_conversation_instructions,
@@ -1036,7 +1037,12 @@ async def _async_classify_preview(
             triage_min_probability=triage_confidence / 100,
         )
         if result.clarification:
-            expanded_result["clarification"] = result.clarification
+            generated = await async_phrase_expanded_clarification(
+                hass, entry, options, hass.config.language,
+                result.clarification, result.clarification_context,
+            )
+            expanded_result["clarification"] = generated or result.clarification
+            expanded_result["clarification_source"] = "llm" if generated else "local"
         if result.action is not None:
             value = result.value
             plan = await async_plan_expanded_action(

@@ -69,6 +69,7 @@ from .expanded_actions import (
     async_expanded_actions,
     async_expanded_area_names,
 )
+from .expanded_clarification import async_phrase_expanded_clarification
 from .expanded_routing import (
     PendingExpandedDecision,
     async_prepare_expanded_prompt,
@@ -588,9 +589,17 @@ class OpenAIConversationEntity(
                 outcome="clarify" if result.pending else "selected" if selected else "fallback",
             )
         if result.clarification:
+            if trace:
+                trace.step("clarification", outcome="started")
+            generated = await async_phrase_expanded_clarification(
+                self.hass, self.entry, self.subentry.data, language,
+                result.clarification, result.clarification_context,
+            )
+            if trace:
+                trace.step("clarification", outcome="llm" if generated else "local")
             response = intent.IntentResponse(language)
             response.response_type = intent.IntentResponseType.QUERY_ANSWER
-            response.async_set_speech(result.clarification)
+            response.async_set_speech(generated or result.clarification)
             return response, result.pending
         if result.route is not None:
             response = await async_execute_conversation_route(

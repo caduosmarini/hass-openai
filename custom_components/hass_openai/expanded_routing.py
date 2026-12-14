@@ -35,7 +35,6 @@ type Evaluator = Callable[[str, Questions], Awaitable[Answers]]
 
 _ASK = "need_clarification"
 _VALUE = "_hass_openai_value"
-_FIRST_CALL_ACTION_LIMIT = 32
 _MAX_OPTIONS = 253  # Leave room for clarification and conversation.
 _MAX_NUMBERS = 24
 _MAX_GROUPS_PER_QUESTION = 254
@@ -71,8 +70,10 @@ _CHOOSE_REQUEST = (
     "or device. For an implicit target, prefer the origin room and ask if several targets "
     "are plausible. Do not assume an unspecified number or substitute a different unit. "
     "Honor the configured agent's meanings for scene requests: prefer a configured scene "
-    "when those instructions map the request to it, unless the user explicitly asks to "
-    "control a specific light or selector instead. A generic selector is not a scene. "
+    "when those instructions map the request to it. A request to control an individual "
+    "light or fixture belongs to lighting even if the name is colloquial, misspelled, "
+    "or does not match an eligible target. An unknown fixture name is not a scene name. "
+    "Keep requests to control a specific selector separate from scenes as well. "
     "Choose a currently listed selector option only when it matches the request. Do not "
     "convert a request for the next or previous option into an arbitrary selection. "
     "For lights, distinguish absolute brightness in percent, changes in percentage points, "
@@ -82,6 +83,12 @@ _CHOOSE_REQUEST = (
     "named target and a duration with units when starting. Never assume a duration or its unit."
 )
 _ALTERNATIVE = re.compile(r"\b(?:ou|or)\b", re.IGNORECASE)
+_TEMPERATURE_CHANGE = re.compile(
+    r"^(?:(?:por favor|pode|poderia|please|can you|could you) )?"
+    r"(?:(?P<raise>aumenta|aumentar|aumente|eleva|elevar|eleve|sobe|subir|suba|increase|raise)"
+    r"|abaixa|abaixar|abaixe|baixa|baixar|baixe|diminui|diminuir|diminua|reduz|reduzir|reduza|decrease|lower)"
+    r" (?:a |the )?(?:temperatura|temperature)\b"
+)
 _SELECT_INTENT = frozenset({
     "ajusta", "ajustar", "ajuste", "altera", "alterar", "altere", "change", "coloca",
     "colocar", "coloque", "define", "defina", "definir", "muda", "mudar", "mude",
@@ -111,6 +118,7 @@ class ExpandedRoutingResult(RoutingResult):
     action: ExpandedAction | None = None
     value: NumericCandidate | None = None
     clarification: str | None = None
+    clarification_context: dict[str, object] | None = None
     pending: PendingExpandedDecision | None = None
 
 
@@ -242,7 +250,7 @@ def _group_actions(
                 (action.operation, action.option) for action in eligible if action.origin_match
             }
             eligible = tuple(
-                action for action in eligible if action.origin_match
+                action for action in eligible if action.origin_match or action.area_id is None
                 or (action.operation, action.option) not in local_operations
             )
         if eligible:
@@ -262,9 +270,13 @@ def _action_questions(
         result[f"_hass_openai_expanded_{group}_{start}"] = (
             choices,
             _choice(
-                _CHOOSE_REQUEST + " Choose the operation and exact target. Ask if any are ambiguous.",
+                _CHOOSE_REQUEST + " Choose the operation and exact target independently "
+                "of its numeric value. If only the number is missing or ambiguous, select "
+                "the known operation and target. Ask here only when the operation or "
+                "target itself needs clarification. Ask rather than substituting a nearby "
+                "device when the requested target does not match the candidates.",
                 {key: _describe(action) for key, action in choices.items()} | {
-                    _ASK: "The request fits this group but still needs clarification.",
+                    _ASK: "The operation or its target needs clarification.",
                     FALLBACK_CHOICE: "No matching action in this list.",
                 },
             ),
@@ -368,6 +380,21 @@ def _option_alternatives(
     return tuple(offered.values()) if len(offered) > 1 else ()
 
 
+def _temperature_clarification_action(
+    text: str, choices: Sequence[ExpandedAction]
+) -> ExpandedAction | None:
+    """Identify what to ask when a clear temperature change lacks a magnitude."""
+    match = _TEMPERATURE_CHANGE.match(normalize_shortcut_sentence(text))
+    if match is None:
+        return None
+    operation = "raise_temperature" if match["raise"] else "lower_temperature"
+    matches = [
+        choice for choice in choices
+        if choice.operation == operation and choice.parameter is not None
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _clarification(
     choices: Sequence[ExpandedAction],
     action: ExpandedAction | None,
@@ -430,7 +457,8 @@ def _evidence(
     if pending is not None:
         evidence["original_request"] = pending.text
         evidence["clarification_context"] = (
-            "Resolve the user's reply using only the earlier action candidates. "
+            "Use the original request to identify what was already stated, and the "
+            "latest reply to fill in what was missing. Use only the earlier action candidates. "
             "If the latest request is unrelated, select normal conversation."
         )
     return json.dumps(evidence, ensure_ascii=False)
@@ -512,12 +540,9 @@ async def async_route_expanded(
     probability = None
     if pending is None:
         groups, custom, criteria, direct, labels = routing_groups(shortcuts, routes)
-        first_actions = {}
-        for key, choices in available.items():
+        for key in available:
             labels[key], description = _DYNAMIC_GROUPS[key]
             criteria[key] = description
-            if len(choices) <= _FIRST_CALL_ACTION_LIMIT:
-                first_actions[key] = _action_questions(key, choices)
         if not criteria:
             return result
         result.triage_labels = labels | {FALLBACK_CHOICE: "Conversa normal"}
@@ -526,19 +551,14 @@ async def async_route_expanded(
         for start in range(0, len(entries), _MAX_GROUPS_PER_QUESTION):
             key = TRIAGE_QUESTION if start == 0 else f"{TRIAGE_QUESTION}_{start}"
             triage[key] = _choice(
-                _CHOOSE_REQUEST + " Choose the matching group, or continue normal conversation.",
+                _CHOOSE_REQUEST + " Choose the group based on the requested operation. "
+                "Leave exact target matching to the action question. If the matching group "
+                "is unavailable, continue normal conversation.",
                 dict(entries[start:start + _MAX_GROUPS_PER_QUESTION])
                 | {FALLBACK_CHOICE: "Use the normal conversation agent."},
             )
-        questions = triage | {
-            name: question for parts in first_actions.values()
-            for name, (_, question) in parts.items()
-        }
-        if numbers and any(
-            action.parameter for key in first_actions for action in available[key]
-        ):
-            questions[_VALUE] = _value_question(numbers)
-        first = await evaluate(evidence, questions)
+        triage_evidence = _evidence(text, prompt, origin, origin_area, history, None, ())
+        first = await evaluate(triage_evidence, triage)
         result.calls = 1
         selected_groups = []
         for question in triage:
@@ -579,8 +599,6 @@ async def async_route_expanded(
                     result.route, result.probability = found
             result.calls += 1
             return result
-        action, probability, _ = _selected_action(first_actions.get(group, {}), first, min_probability)
-        value = _confirmed_value(numbers, first.get(_VALUE), min_probability)
     else:
         group = pending.group
         result.group = _DYNAMIC_GROUPS[group][0]
@@ -599,36 +617,31 @@ async def async_route_expanded(
         return result
     if force_value_question or (value and action and not _compatible_value(action, value)):
         value = None
-    ready = action is not None and (action.parameter is None or value is not None)
-    if pending is not None or not ready:
-        action_questions = _action_questions(group, choices) if action is None else {}
-        questions = {key: question for key, (_, question) in action_questions.items()}
-        if not force_value_question and numbers and value is None and (
-            action is None or action.parameter is not None
-        ):
-            questions[_VALUE] = _value_question(numbers)
-        if pending is not None:
-            questions["_hass_openai_resume"] = _choice(
-                "Does the latest reply clarify the earlier request? If it is unrelated, continue normal conversation.",
-                {"resume": "It clarifies the earlier request.", FALLBACK_CHOICE: "Unrelated request."},
-            )
-        if questions:
-            detail = await evaluate(evidence, questions)
-            result.calls += 1
-            if pending is not None and accepted_choice(
-                detail.get("_hass_openai_resume"), min_probability
-            ) != "resume":
-                return result
-            if action_questions:
-                action, probability, ambiguous = _selected_action(
-                    action_questions, detail, min_probability
-                )
-                if action is None and not ambiguous:
-                    return result
-            if value is None and not force_value_question:
-                value = _confirmed_value(numbers, detail.get(_VALUE), min_probability)
-            if value and action and not _compatible_value(action, value):
-                value = None
+    action_questions = _action_questions(group, choices) if action is None else {}
+    questions = {key: question for key, (_, question) in action_questions.items()}
+    if not force_value_question and numbers and value is None and (
+        action is None or action.parameter is not None
+    ):
+        questions[_VALUE] = _value_question(numbers)
+    if pending is not None:
+        questions["_hass_openai_resume"] = _choice(
+            "Does the latest reply clarify the earlier request? If it is unrelated, continue normal conversation.",
+            {"resume": "It clarifies the earlier request.", FALLBACK_CHOICE: "Unrelated request."},
+        )
+    detail = await evaluate(evidence, questions)
+    result.calls += 1
+    if pending is not None and accepted_choice(
+        detail.get("_hass_openai_resume"), min_probability
+    ) != "resume":
+        return result
+    if action_questions:
+        action, probability, ambiguous = _selected_action(action_questions, detail, min_probability)
+        if action is None and not ambiguous:
+            return result
+    if value is None and not force_value_question:
+        value = _confirmed_value(numbers, detail.get(_VALUE), min_probability)
+    if value and action and not _compatible_value(action, value):
+        value = None
 
     if action is not None and pending is None:
         plausible = tuple(
@@ -644,7 +657,40 @@ async def async_route_expanded(
         result.action, result.value, result.probability = action, value, probability or min_probability
         return result
     offered = new_numbers if force_value_question else numbers
-    result.clarification = _clarification(choices, action, offered, language)
+    clarification_action = action
+    if action is None and group == "climate" and pending is None and not numbers:
+        clarification_action = _temperature_clarification_action(text, choices)
+        if clarification_action is not None:
+            # Narrow the follow-up, but still require Decisions to confirm the action.
+            choices = (clarification_action,)
+    result.clarification = _clarification(choices, clarification_action, offered, language)
+    targets = tuple(dict.fromkeys(
+        f"{item.name} ({item.area_name})" if item.area_name else item.name for item in choices
+    ))
+    if clarification_action is not None:
+        missing = ("value",)
+    elif len(targets) > 1:
+        missing = ("target",)
+    else:
+        missing = ("action",)
+    subject = action or clarification_action
+    result.clarification_context = {
+        "original_request": text if pending is None else pending.text,
+        "group": result.group,
+        "missing": missing,
+        "confirmed_action": action.action_label if action else None,
+        "confirmed_target": action.name if action else None,
+        "confirmed_value": value.text if value else None,
+        "inferred_action": subject.action_label if subject and action is None else None,
+        "inferred_target": subject.name if subject and action is None else None,
+        "unit": subject.parameter.unit if subject and subject.parameter else None,
+        "relative": subject.parameter.mode == "relative" if subject and subject.parameter else None,
+        "target_options": targets[:4] if len(targets) <= 4 else (),
+        "action_options": tuple(dict.fromkeys(
+            (item.option_label or item.action_label) for item in choices[:12]
+        )),
+        "value_options": tuple(item.text for item in offered[:6]),
+    }
     result.pending = PendingExpandedDecision(
         group=group,
         text=text if pending is None else pending.text,
