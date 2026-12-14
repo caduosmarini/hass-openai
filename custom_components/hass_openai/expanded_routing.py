@@ -37,6 +37,7 @@ _ASK = "need_clarification"
 _VALUE = "_hass_openai_value"
 _MAX_OPTIONS = 253  # Leave room for clarification and conversation.
 _MAX_NUMBERS = 24
+_LIGHT_TARGET_MARGIN = 0.25
 _MAX_GROUPS_PER_QUESTION = 254
 _JINJA_TOKENS = Environment()
 _DYNAMIC_GROUPS = {
@@ -93,6 +94,9 @@ _NON_SIMPLE_LIGHT_REQUEST = re.compile(
 )
 _LIGHT_ON = re.compile(r"^(?:liga|ligue|acende|acenda|turn on|switch on)\b")
 _LIGHT_OFF = re.compile(r"^(?:desliga|desligue|apaga|apague|turn off|switch off)\b")
+_MULTIPLE_LIGHTS = re.compile(
+    r"\b(?:todas?|todos?|ambas?|ambos?|luzes|lampadas|all|both|every|lights|lamps)\b"
+)
 _ABSOLUTE_BRIGHTNESS = re.compile(
     r"^(?:liga|ligue|acende|acenda|coloca|coloque|deixa|deixe|define|defina|ajusta|ajuste|set)\b"
 )
@@ -375,6 +379,29 @@ def _selected_action(
     return None, None
 
 
+def _has_clear_light_target(
+    questions: Mapping[str, tuple[Mapping[str, ExpandedAction], ai_task.EvaluationQuestion]],
+    answers: Answers,
+    action: ExpandedAction,
+    probability: float,
+) -> bool:
+    """Compare light targets only within a single scored question."""
+    if len(questions) != 1:
+        return False
+    question, (choices, _) = next(iter(questions.items()))
+    answer = answers.get(question)
+    if not isinstance(answer, ai_task.ChoiceAnswer):
+        return False
+    other_targets = [
+        key for key, candidate in choices.items() if candidate.entity_id != action.entity_id
+    ]
+    max_competitor = round(probability - _LIGHT_TARGET_MARGIN, 12)
+    return all(
+        0 <= answer.probabilities.get(key, -1) <= max_competitor
+        for key in (*other_targets, _ASK, FALLBACK_CHOICE)
+    )
+
+
 def _confirmed_value(
     candidates: Sequence[NumericCandidate],
     answer: ai_task.EvaluationAnswer | None,
@@ -640,7 +667,7 @@ async def async_route_expanded(
     detail = await evaluate(evidence, questions)
     result.calls += 1
     action, probability = _selected_action(action_questions, detail, min_probability)
-    if action is None:
+    if action is None or probability is None:
         return result
 
     plausible = {
@@ -648,7 +675,14 @@ async def async_route_expanded(
         if (item.operation, item.option) == (action.operation, action.option)
         and (action.group != "sensor" or item.device_class == action.device_class)
     }
-    if len(plausible) > 1 or _option_alternatives(text, choices, action):
+    if len(plausible) > 1 and not (
+        group == "light"
+        and light_operation in ("turn_on", "turn_off")
+        and not _MULTIPLE_LIGHTS.search(normalized)
+        and _has_clear_light_target(action_questions, detail, action, probability)
+    ):
+        return result
+    if _option_alternatives(text, choices, action):
         return result
 
     value = _confirmed_value(numbers, detail.get(_VALUE), min_probability)
