@@ -175,6 +175,16 @@ Quando o Decisions não confirma o grupo, a ação, o alvo ou um valor necessár
 
 Ao pedir só para aumentar ou diminuir, o Decisions confirma a ação e o alvo. O ajuste padrão é de 1 grau na temperatura de climatização e de 10 pontos percentuais no brilho e no volume. Para os aparelhos de mídia, o catálogo inclui definir o nível de volume e, quando o volume atual está disponível, aumentar ou diminuir. Valores informados na frase continuam sujeitos à confirmação e aos limites do aparelho.
 
+## Reconhecimento local de quem falou
+
+O reconhecimento é opcional no perfil de transcrição. Use um serviço [Assist Speaker ID](https://github.com/witold-gren/home-assistant-assist-speaker-id) na rede local e cadastre amostras das pessoas que vão usar o Assist. O serviço roda em CPU e oferece uma distribuição para Home Assistant OS em ARM64. O cadastro pode ser feito pela integração do serviço ou pela API que recebe amostras WAV.
+
+1. Nas opções do perfil de **Transcrição** do OpenAI Personalizado, informe a URL completa de identificação, por exemplo `http://192.168.1.50:10351/api/identify`. Preencha o token se o serviço exigir autenticação. Deixe a URL vazia para desativar.
+2. Use o perfil de transcrição e o **OpenAI Personalizado** como agente de conversa no mesmo pipeline do Assist. Para conferir também comandos simples no histórico da integração, desative **Preferir tratar comandos localmente** nesse pipeline de teste.
+3. Ative o histórico do agente e diga um comando usando um satélite ou outro cliente de voz que envie áudio PCM de 16 kHz, 16 bits, mono. Na aba **Histórico**, abra o pedido e confira a etapa **Identificação de voz**.
+
+O serviço recebe até dois segundos de áudio a partir do início da fala, em paralelo à transcrição completa. O texto segue assim que a transcrição termina. Se o resultado ainda estiver pendente, a voz fica como desconhecida. A identificação acompanha apenas a solicitação atual e o nome pode personalizar a conversa. As amostras cadastradas ficam no serviço de identificação.
+
 ## Áudio com ElevenLabs
 
 1. Na entrada **OpenAI Personalizado**, abra **Reconfigurar** e informe a **Chave de API da ElevenLabs**. A chave também pode ser informada ao instalar a integração. Se a URL da OpenAI continuar a mesma, o campo da chave principal pode ficar vazio para manter o valor salvo.

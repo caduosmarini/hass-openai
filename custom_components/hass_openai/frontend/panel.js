@@ -45,6 +45,7 @@ const HISTORY_TIME = new Intl.NumberFormat("pt-BR");
 const HISTORY_CALLS = {triage: "Triagem", action: "Escolha da ação", prompt: "Perguntas do prompt"};
 const HISTORY_STAGES = {
   received: "Pedido recebido",
+  speaker: "Identificação de voz",
   exact: "Rotas por frase exata",
   decisions_call: "Chamada ao Decisions",
   triage: "Triagem do Decisions",
@@ -57,6 +58,8 @@ const HISTORY_STAGES = {
 };
 const HISTORY_OUTCOMES = {
   matched: "Correspondência encontrada",
+  recognized: "Voz reconhecida",
+  unknown: "Voz desconhecida",
   no_match: "Sem correspondência",
   miss: "Sem correspondência",
   no_options: "Sem opções elegíveis",

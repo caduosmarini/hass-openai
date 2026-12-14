@@ -76,6 +76,7 @@ from .instructions import (
 )
 from .providers import default_decision_model, is_deepseek, resolve_provider_entry
 from .routing_choices import TRIAGE_QUESTION, RoutingResult, async_route_request
+from .speaker_recognition import take_speaker
 from .voice_profiles import async_voice_conversation_instructions
 
 PARALLEL_UPDATES = 0
@@ -195,6 +196,9 @@ class OpenAIConversationEntity(
         chat_log: conversation.ChatLog,
         trace: ConversationTrace | None = None,
     ) -> conversation.ConversationResult:
+        speaker = take_speaker(user_input.text)
+        if speaker is not None and trace:
+            trace.step("speaker", name=speaker.name, outcome="recognized" if speaker.name else "unknown")
         options = self.subentry.data
         llm_context = user_input.as_llm_context(DOMAIN)
         decision_options = options.get(CONF_CONVERSATION_DECISIONS, {})
@@ -315,6 +319,11 @@ class OpenAIConversationEntity(
         origin = "\n\n".join(filter(None, (
             async_origin_instructions(self.hass, options, user_input.device_id),
             async_voice_conversation_instructions(self.hass, self.entry),
+            (
+                "Voice recognition (use this name for personalization only): "
+                + json.dumps(speaker.name, ensure_ascii=False)
+                if speaker is not None and speaker.name else ""
+            ),
         )))
         voice_progress = (
             _VOICE_PROGRESS_INSTRUCTIONS

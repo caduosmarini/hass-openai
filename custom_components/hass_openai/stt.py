@@ -42,6 +42,7 @@ from .deepseek_audio import (
 from .elevenlabs import ElevenLabsClient
 from .entity import OpenAIBaseLLMEntity
 from .providers import is_deepseek, resolve_provider_entry
+from .speaker_recognition import async_transcribe_with_speaker
 
 if TYPE_CHECKING:
     from . import OpenAIConfigEntry
@@ -270,6 +271,13 @@ class OpenAISTTEntity(AudioStreamSTTEntity, OpenAIBaseLLMEntity):
     async def async_process_audio_stream(
         self, metadata: stt.SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> stt.SpeechResult:
+        return await async_transcribe_with_speaker(
+            self.hass, self.subentry.data, metadata, stream, self._async_transcribe_stream
+        )
+
+    async def _async_transcribe_stream(
+        self, metadata: stt.SpeechMetadata, stream: AsyncIterable[bytes]
+    ) -> stt.SpeechResult:
         """Process an audio stream to STT service."""
         options = self.subentry.data
         try:
@@ -387,6 +395,13 @@ class ElevenLabsSTTEntity(AudioStreamSTTEntity):
 
     @override
     async def async_process_audio_stream(
+        self, metadata: stt.SpeechMetadata, stream: AsyncIterable[bytes]
+    ) -> stt.SpeechResult:
+        return await async_transcribe_with_speaker(
+            self._hass, self._transcription_options, metadata, stream, self._async_transcribe_stream
+        )
+
+    async def _async_transcribe_stream(
         self, metadata: stt.SpeechMetadata, stream: AsyncIterable[bytes]
     ) -> stt.SpeechResult:
         """Transcribe the incoming audio with ElevenLabs."""

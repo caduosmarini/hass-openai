@@ -403,7 +403,9 @@
       "error": {
         "model_required": "Enter a transcription model ID.",
         "language_required": "Choose the preferred language.",
-        "language_duplicate": "Choose a different language from the preferred language."
+        "language_duplicate": "Choose a different language from the preferred language.",
+        "speaker_id_url_invalid": "Enter a valid HTTP or HTTPS URL without credentials, query parameters or a fragment.",
+        "speaker_id_token_invalid": "Enter a token without spaces."
       },
       "initiate_flow": {
         "reconfigure": "Reconfigure speech-to-text service",
@@ -418,13 +420,17 @@
             "name": "Name",
             "stt_language_mode": "Transcription language",
             "stt_preferred_language": "Preferred language",
-            "stt_secondary_language": "Secondary language"
+            "stt_secondary_language": "Secondary language",
+            "speaker_id_url": "Speaker identification URL",
+            "speaker_id_token": "Speaker identification token"
           },
           "data_description": {
             "chat_model": "Choose Scribe v3 for accuracy or Scribe v2 for general use.",
             "stt_language_mode": "Use the Assist language, let the provider detect it, or choose an expected language for the audio.",
             "stt_preferred_language": "This guides speech recognition. The Assist language still determines how commands are interpreted.",
-            "stt_secondary_language": "Optional. Choose a second language you may speak to this assistant."
+            "stt_secondary_language": "Optional. Choose a second language you may speak to this assistant.",
+            "speaker_id_url": "URL of the service on your network, including /api/identify. Leave blank to disable.",
+            "speaker_id_token": "Optional. Leave blank to keep the token for the same URL."
           }
         },
         "provider": {
@@ -440,14 +446,18 @@
             "prompt": "Instructions",
             "stt_language_mode": "Transcription language",
             "stt_preferred_language": "Preferred language",
-            "stt_secondary_language": "Secondary language"
+            "stt_secondary_language": "Secondary language",
+            "speaker_id_url": "Speaker identification URL",
+            "speaker_id_token": "Speaker identification token"
           },
           "data_description": {
             "chat_model": "Choose GPT-Transcribe for voice commands. OpenAI plans to retire the legacy transcription models on February 26, 2027.",
             "prompt": "Use this prompt to improve the quality of the transcripts. Translate to the pipeline language for best results. See the documentation for more details.",
             "stt_language_mode": "Use the Assist language, let the provider detect it, or choose an expected language for the audio.",
             "stt_preferred_language": "This guides speech recognition. The Assist language still determines how commands are interpreted.",
-            "stt_secondary_language": "Optional. Choose a second language you may speak to this assistant."
+            "stt_secondary_language": "Optional. Choose a second language you may speak to this assistant.",
+            "speaker_id_url": "URL of the service on your network, including /api/identify. Leave blank to disable.",
+            "speaker_id_token": "Optional. Leave blank to keep the token for the same URL."
           }
         }
       }

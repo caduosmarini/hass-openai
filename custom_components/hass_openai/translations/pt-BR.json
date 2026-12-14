@@ -354,7 +354,9 @@
             "error": {
                 "model_required": "Informe o ID do modelo de transcrição.",
                 "language_required": "Escolha o idioma preferido.",
-                "language_duplicate": "Escolha um idioma diferente do idioma preferido."
+                "language_duplicate": "Escolha um idioma diferente do idioma preferido.",
+                "speaker_id_url_invalid": "Informe uma URL HTTP ou HTTPS válida, sem credenciais, parâmetros ou fragmento.",
+                "speaker_id_token_invalid": "Informe um token sem espaços."
             },
             "initiate_flow": {
                 "reconfigure": "Reconfigurar serviço de conversão de fala em texto",
@@ -369,13 +371,17 @@
                         "name": "Nome",
                         "stt_language_mode": "Idioma da transcrição",
                         "stt_preferred_language": "Idioma preferido",
-                        "stt_secondary_language": "Idioma secundário"
+                        "stt_secondary_language": "Idioma secundário",
+                        "speaker_id_url": "URL de identificação de voz",
+                        "speaker_id_token": "Token de identificação de voz"
                     },
                     "data_description": {
                         "chat_model": "Escolha Scribe v3 para maior precisão ou Scribe v2 para uso geral.",
                         "stt_language_mode": "Use o idioma do Assist, deixe o provedor detectar ou escolha o idioma esperado no áudio.",
                         "stt_preferred_language": "Orienta o reconhecimento da fala. O idioma do Assist continua definindo como o comando é interpretado.",
-                        "stt_secondary_language": "Opcional. Escolha outro idioma que você também fala com este assistente."
+                        "stt_secondary_language": "Opcional. Escolha outro idioma que você também fala com este assistente.",
+                        "speaker_id_url": "URL do serviço na sua rede, incluindo /api/identify. Deixe em branco para desativar.",
+                        "speaker_id_token": "Opcional. Deixe em branco para manter o token da mesma URL."
                     }
                 },
                 "init": {
@@ -386,13 +392,17 @@
                         "prompt": "Instruções",
                         "stt_language_mode": "Idioma da transcrição",
                         "stt_preferred_language": "Idioma preferido",
-                        "stt_secondary_language": "Idioma secundário"
+                        "stt_secondary_language": "Idioma secundário",
+                        "speaker_id_url": "URL de identificação de voz",
+                        "speaker_id_token": "Token de identificação de voz"
                     },
                     "data_description": {
                         "chat_model": "Escolha GPT-Transcribe para comandos de voz. A OpenAI prevê encerrar os modelos legados de transcrição em 26 de fevereiro de 2027.",
                         "stt_language_mode": "Use o idioma do Assist, deixe o provedor detectar ou escolha o idioma esperado no áudio.",
                         "stt_preferred_language": "Orienta o reconhecimento da fala. O idioma do Assist continua definindo como o comando é interpretado.",
-                        "stt_secondary_language": "Opcional. Escolha outro idioma que você também fala com este assistente."
+                        "stt_secondary_language": "Opcional. Escolha outro idioma que você também fala com este assistente.",
+                        "speaker_id_url": "URL do serviço na sua rede, incluindo /api/identify. Deixe em branco para desativar.",
+                        "speaker_id_token": "Opcional. Deixe em branco para manter o token da mesma URL."
                     }
                 },
                 "provider": {

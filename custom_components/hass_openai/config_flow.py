@@ -9,6 +9,7 @@ from hashlib import sha256
 import json
 import logging
 from typing import Any, override
+from urllib.parse import urlsplit
 
 import httpx
 import openai
@@ -122,6 +123,8 @@ from .const import (
     CONF_SHORTCUT_SOURCE_AREAS,
     CONF_SHORTCUT_SOURCE_DEVICES,
     CONF_SHORTCUTS_ENABLED,
+    CONF_SPEAKER_ID_TOKEN,
+    CONF_SPEAKER_ID_URL,
     CONF_STT_LANGUAGE_MODE,
     CONF_STT_PREFERRED_LANGUAGE,
     CONF_STT_SECONDARY_LANGUAGE,
@@ -1609,6 +1612,34 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
                 ):
                     options.pop(CONF_STT_SECONDARY_LANGUAGE, None)
 
+                speaker_url = options.pop(CONF_SPEAKER_ID_URL, "").strip()
+                speaker_token = user_input.get(CONF_SPEAKER_ID_TOKEN, "").strip()
+                options.pop(CONF_SPEAKER_ID_TOKEN, None)
+                if speaker_url:
+                    try:
+                        address = urlsplit(speaker_url)
+                        valid_url = (
+                            address.scheme in ("http", "https")
+                            and address.hostname
+                            and address.port != 0
+                            and address.username is None
+                            and not address.query
+                            and not address.fragment
+                            and not any(char.isspace() for char in speaker_url)
+                        )
+                    except ValueError:
+                        valid_url = False
+                    if not valid_url:
+                        errors[CONF_SPEAKER_ID_URL] = "speaker_id_url_invalid"
+                    options[CONF_SPEAKER_ID_URL] = speaker_url
+                    if any(char.isspace() for char in speaker_token):
+                        errors[CONF_SPEAKER_ID_TOKEN] = "speaker_id_token_invalid"
+                    elif speaker_token:
+                        options[CONF_SPEAKER_ID_TOKEN] = speaker_token
+                    elif speaker_url == self.options.get(CONF_SPEAKER_ID_URL):
+                        if saved_token := self.options.get(CONF_SPEAKER_ID_TOKEN):
+                            options[CONF_SPEAKER_ID_TOKEN] = saved_token
+
             if (
                 not elevenlabs
                 and options[CONF_CHAT_MODEL] in REALTIME_TTS_MODELS
@@ -1676,6 +1707,11 @@ class AudioSubentryFlowHandler(ConfigSubentryFlow):
                     ],
                 )
             ] = LanguageSelector(LanguageSelectorConfig(native_name=True))
+            step_schema[probatio.Optional(CONF_SPEAKER_ID_URL, default="")] = str
+            step_schema[probatio.Optional(CONF_SPEAKER_ID_TOKEN)] = TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            )
+            suggested.pop(CONF_SPEAKER_ID_TOKEN, None)
         return self.async_show_form(
             step_id=step_id,
             data_schema=self.add_suggested_values_to_schema(
@@ -1711,6 +1747,7 @@ class OpenAISubentrySTTFlowHandler(AudioSubentryFlowHandler):
     elevenlabs_default_model = SCRIBE_V3_MODEL
     elevenlabs_models = [SCRIBE_V3_MODEL, DEFAULT_ELEVENLABS_STT_MODEL, "scribe_v2_medical"]
     supports_transcription_language = True
+    shared_provider_settings = (CONF_SPEAKER_ID_URL, CONF_SPEAKER_ID_TOKEN)
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
