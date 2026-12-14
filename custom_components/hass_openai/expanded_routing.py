@@ -398,7 +398,7 @@ def _clarification(
     action: ExpandedAction | None,
     numbers: Sequence[NumericCandidate],
     language: str,
-) -> str:
+) -> str | None:
     pt = language.lower().startswith("pt")
     if action is None:
         targets = tuple(dict.fromkeys(
@@ -414,7 +414,7 @@ def _clarification(
                 joined = ", ".join(options[:-1]) + (" ou " if pt else " or ") + options[-1]
                 return f"Qual opção você quer, {joined}?" if pt else f"Which option: {joined}?"
             return "Qual opção você quer selecionar?" if pt else "Which option should I select?"
-        return "Qual ação ou aparelho você quer usar?" if pt else "Which action or device did you mean?"
+        return None
     if len(numbers) == 2:
         if pt:
             return f"Você quer {numbers[0].text} ou {numbers[1].text}?"
@@ -662,6 +662,10 @@ async def async_route_expanded(
             # Narrow the follow-up, but still require Decisions to confirm the action.
             choices = (clarification_action,)
     result.clarification = _clarification(choices, clarification_action, offered, language)
+    if result.clarification is None:
+        # A fresh conversation-model response can use the original request directly
+        # when the routing result has no specific question worth asking.
+        return result
     targets = tuple(dict.fromkeys(
         f"{item.name} ({item.area_name})" if item.area_name else item.name for item in choices
     ))
