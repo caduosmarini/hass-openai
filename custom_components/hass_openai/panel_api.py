@@ -3,6 +3,7 @@
 import asyncio
 from base64 import b64encode
 import json
+import re
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -157,7 +158,7 @@ from .instructions import (
     async_origin_area_id,
     async_origin_instructions,
 )
-from .control_policy import OriginControlPolicy, ScopedControlAPI
+from .control_policy import SPEAKER_EXCEPTIONS, OriginControlPolicy, ScopedControlAPI
 from .providers import (
     default_decision_model,
     is_deepseek,
@@ -194,6 +195,7 @@ from .speaker_recognition import (
     clear_speaker_samples,
     forget_speaker_sample,
     get_speaker_sample,
+    speaker_policy_source,
 )
 from .voice_profiles import (
     async_voice_conversation_instructions,
@@ -288,6 +290,14 @@ _CONTROL_POLICY = {
             "entities": _IDS,
             "devices": _IDS,
             "areas": _IDS,
+            SPEAKER_EXCEPTIONS: _Rows(
+                {
+                    "speaker_id": _TEXT, "speaker_source": _TEXT,
+                    "entities": _IDS, "devices": _IDS, "areas": _IDS,
+                },
+                ("speaker_id", "speaker_source"),
+                ("speaker_id", "speaker_source"),
+            ),
         },
         (CONF_NAME,),
         (CONF_NAME, "mode"),
@@ -531,6 +541,19 @@ def _validate_origin_control_policy(
             target_entities or target_areas or target_devices
         ):
             raise ValueError(f"Selecione o que deve ser bloqueado em {name}.")
+        speaker_keys = set()
+        for extra in rule.get(SPEAKER_EXCEPTIONS, ()):
+            key = (extra["speaker_id"], extra["speaker_source"])
+            if (
+                not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key[0])
+                or not re.fullmatch(r"[a-f0-9]{64}", key[1])
+                or key in speaker_keys
+            ):
+                raise ValueError(f"Selecione uma voz cadastrada diferente em cada exceção de {name}.")
+            speaker_keys.add(key)
+            target_entities = (*target_entities, *extra.get("entities", ()))
+            target_devices = (*target_devices, *extra.get("devices", ()))
+            target_areas = (*target_areas, *extra.get("areas", ()))
         if any(not valid_entity_id(item) for item in target_entities):
             raise ValueError(f"Há um ID de entidade inválido em {name}.")
         if not policy.get("enabled"):
@@ -962,7 +985,10 @@ async def _async_voices(
         recordings = {}
     for voice in voices:
         voice["local_recordings"] = recordings.get(voice["id"], [])
-    connection.send_result(msg["id"], {"voices": voices, "playback_limit": MAX_RECORDINGS})
+    connection.send_result(msg["id"], {
+        "voices": voices, "playback_limit": MAX_RECORDINGS,
+        "speaker_source": speaker_policy_source(subentry.data),
+    })
 
 
 @websocket_api.websocket_command({

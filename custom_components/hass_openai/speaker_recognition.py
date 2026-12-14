@@ -20,6 +20,8 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 
 from .const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
+from .speaker_enrollment import speaker_endpoint
+from .speaker_recordings import recording_service_scope
 
 _RATE = 16000
 _FRAME_BYTES = 640  # 20 ms, 16-bit mono PCM.
@@ -43,6 +45,17 @@ class SpeakerRecognition:
     name: str | None = None
     pcm: bytes | None = None
     transcription_profile: tuple[str, str] | None = None
+    speaker_source: str | None = None
+
+
+def speaker_policy_source(options: Mapping[str, Any]) -> str | None:
+    """Scope a permission identity to its authenticated identifier instance."""
+    if not options.get(CONF_SPEAKER_ID_TOKEN):
+        return None
+    try:
+        return recording_service_scope(str(speaker_endpoint(options.get(CONF_SPEAKER_ID_URL, ""))))
+    except ValueError:
+        return None
 
 
 # Assist processes STT and intent in the same pipeline task. No per-device cache.
@@ -220,6 +233,7 @@ async def async_transcribe_with_speaker(
                 result.text.strip(), *(match or (None, None)),
                 pcm=pcm if profile and pcm and len(pcm) >= _RATE * 2 else None,
                 transcription_profile=profile,
+                speaker_source=speaker_policy_source(options) if match else None,
             ))
         return result
     finally:

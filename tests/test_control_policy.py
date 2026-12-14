@@ -29,6 +29,7 @@ from custom_components.hass_openai.control_policy import (
 )
 from custom_components.hass_openai.conversation_shortcuts import async_execute_shortcut
 from custom_components.hass_openai.decision_routes import async_execute_decision_route
+from custom_components.hass_openai.speaker_recognition import SpeakerRecognition
 
 
 def rule(mode="allow", *, entities=(), devices=(), areas=()):
@@ -124,6 +125,45 @@ class ControlPolicyTest(IsolatedAsyncioTestCase):
         with self.assertRaises(HomeAssistantError):
             await self.execute(OriginControlPolicy((rule(),)), "light.counter")
         self.assertEqual(self.services.async_call.await_count, 1)
+
+    async def test_voice_destinations_belong_to_one_rule_and_keep_blocks(self):
+        self.add("cover.curtain", area="hall", attributes={"device_class": "curtain"})
+        self.add("cover.gate", area="hall", attributes={"device_class": "gate"})
+        self.add("switch.relay", area="hall")
+        settings = {CONF_ORIGIN_CONTROL_POLICY: {"enabled": True, "rules": [{
+            "name": "Recepção",
+            "source_devices": ["speaker"],
+            "mode": "allow",
+            "areas": ["kitchen"],
+            "speaker_exceptions": [{
+                "speaker_id": "cadu", "speaker_source": "server-1", "areas": ["hall"],
+            }],
+        }]}}
+        rules = settings[CONF_ORIGIN_CONTROL_POLICY]["rules"]
+        known = SpeakerRecognition("liga a luz", "cadu", "Cadu", speaker_source="server-1")
+        for speaker in (None, SpeakerRecognition("liga a luz", "cadu", "Cadu", speaker_source="server-2")):
+            policy = OriginControlPolicy.for_origin(self.hass, settings, "speaker", speaker)
+            self.assertTrue(policy.allows_direct(self.hass, "light.counter"))
+            self.assertFalse(policy.allows_direct(self.hass, "light.hall"))
+            self.assertFalse(policy.speaker_rule_names)
+
+        policy = OriginControlPolicy.for_origin(self.hass, settings, "speaker", known)
+        self.assertEqual(policy.speaker_rule_names, ("Recepção",))
+        self.assertTrue(policy.allows_direct(self.hass, "light.hall"))
+        self.assertTrue(policy.allows_direct(self.hass, "cover.curtain"))
+        self.assertFalse(policy.allows_direct(self.hass, "cover.gate"))
+        self.assertFalse(policy.allows_direct(self.hass, "switch.relay"))
+        self.exposed.remove("light.hall")
+        with self.assertRaises(HomeAssistantError):
+            await self.execute(policy, "light.hall")
+        rules.append({"source_devices": ["speaker"], "mode": "allow", "areas": ["kitchen"]})
+        self.assertFalse(OriginControlPolicy.for_origin(
+            self.hass, settings, "speaker", known,
+        ).allows_direct(self.hass, "light.hall"))
+        rules[-1].update(mode="deny", areas=["hall"])
+        self.assertFalse(OriginControlPolicy.for_origin(
+            self.hass, settings, "speaker", known,
+        ).allows_direct(self.hass, "light.hall"))
 
     async def test_native_group_checked_before_dispatch(self):
         self.add("light.group", area="kitchen", platform="group",

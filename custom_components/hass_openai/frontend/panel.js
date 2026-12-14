@@ -46,6 +46,7 @@ const HISTORY_CALLS = {triage: "Triagem", action: "Escolha da ação", prompt: "
 const HISTORY_STAGES = {
   received: "Pedido recebido",
   speaker: "Identificação de voz",
+  speaker_exception: "Exceção por voz disponível",
   exact: "Rotas por frase exata",
   decisions_call: "Chamada ao Decisions",
   triage: "Triagem do Decisions",
@@ -1764,32 +1765,146 @@ class HassOpenAIPanel extends HTMLElement {
     ];
   }
 
+  async _controlSpeakers() {
+    const profiles = this._profiles.filter((profile) => profile.type === "stt" && profile.speaker_id_configured);
+    const results = await Promise.allSettled(profiles.map(async (profile) => ({
+      profile,
+      ...await this._hass.callWS({type: "hass_openai/panel/voices", entry_id: profile.entryId, subentry_id: profile.id}),
+    })));
+    const voices = new Map();
+    let unavailable = 0;
+    let withoutToken = 0;
+    for (const result of results) {
+      if (result.status !== "fulfilled") {
+        unavailable++;
+        continue;
+      }
+      const {profile, speaker_source, voices: enrolled} = result.value;
+      if (typeof speaker_source !== "string" || !speaker_source) {
+        withoutToken++;
+        continue;
+      }
+      for (const {id, name} of enrolled ?? []) {
+        const key = JSON.stringify([speaker_source, id]);
+        if (!voices.has(key)) voices.set(key, {
+          speaker_id: id, speaker_source, name, profile: profile.title, connection: profile.entryTitle,
+        });
+      }
+    }
+    const names = new Map();
+    for (const {name} of voices.values()) names.set(name, (names.get(name) ?? 0) + 1);
+    for (const voice of voices.values()) {
+      voice.label = names.get(voice.name) > 1
+        ? [voice.name, voice.profile, voice.connection, voice.speaker_id].filter(Boolean).join(" · ") : voice.name;
+    }
+    return {voices, unavailable, withoutToken, hasProfiles: profiles.length > 0};
+  }
+
+  _speakerExceptions(initial, change, catalog, devices, entities) {
+    const list = el("div", {class: "row-list"});
+    const add = el("div");
+    const status = el("small", {role: "status"}, "Carregando vozes cadastradas…");
+    const section = el("div", {class: "row"},
+      el("h3", {}, "Destinos extras por voz"), list, status, add);
+    const key = ({speaker_source, speaker_id}) => JSON.stringify([speaker_source, speaker_id]);
+    let rows = initial ?? [];
+    let loaded;
+    const update = (next) => {
+      rows = next;
+      change("speaker_exceptions", rows);
+    };
+    const render = (open = []) => {
+      const voices = loaded?.voices ?? new Map();
+      const choices = [...voices.entries()].map(([id, {label}]) => [id, label])
+        .sort((left, right) => left[1].localeCompare(right[1], "pt-BR"));
+      list.replaceChildren(...rows.map((row, index) => {
+        const voice = voices.get(key(row));
+        const label = voice?.label ?? `${row.speaker_id} · ${loaded ? "Voz não cadastrada ou indisponível" : "Buscando voz…"}`;
+        const target = (field, value) => update(rows.map((item, position) =>
+          position === index ? {...item, [field]: value} : item));
+        return el("details", {class: "disclosure row-disclosure settings-box", open: open[index]},
+          el("summary", {}, el("strong", {}, label)),
+          el("div", {class: "row"},
+            pickMany("Cômodos extras", row.areas, this._areaChoices, (value) => target("areas", value)),
+            pickMany("Dispositivos extras", row.devices, devices, (value) => target("devices", value), true),
+            pickMany("Entidades extras", row.entities, entities, (value) => target("entities", value), "entity"),
+            el("div", {class: "bar"}, el("button", {type: "button", onclick: () => {
+              const expanded = Array.from(list.children, (details) => details.open).filter((_, position) => position !== index);
+              update(rows.filter((_, position) => position !== index));
+              render(expanded);
+              (list.children[Math.min(index, list.children.length - 1)]?.querySelector("summary")
+                ?? add.querySelector("select"))?.focus();
+            }}, "Remover exceção"))));
+      }));
+      const selected = new Set(rows.map(key));
+      const available = choices.filter(([id]) => !selected.has(id));
+      add.replaceChildren();
+      if (available.length) add.append(pick("Adicionar exceção de voz", "", available, (id) => {
+        if (!id) return;
+        const {speaker_id, speaker_source} = voices.get(id);
+        const expanded = Array.from(list.children, (details) => details.open);
+        update([...rows, {speaker_id, speaker_source, areas: [], devices: [], entities: []}]);
+        render([...expanded, true]);
+        list.lastElementChild.querySelector("summary").focus();
+      }, "Selecione uma voz"));
+    };
+    render();
+    void catalog.then((result) => {
+      if (!section.isConnected) return;
+      loaded = result;
+      status.textContent = !loaded.hasProfiles ? "Configure o Assist Speaker ID em um perfil de transcrição."
+        : loaded.unavailable ? "Alguns perfis de transcrição estão indisponíveis para consultar vozes."
+        : loaded.withoutToken ? "Use perfis de transcrição com token do Assist Speaker ID para adicionar exceções."
+        : !loaded.voices.size ? "Nenhuma voz cadastrada." : "";
+      render(Array.from(list.children, (details) => details.open));
+    });
+    return section;
+  }
+
   _controlPolicy() {
     const key = "origin_control_policy";
     const modes = [["allow", "Permitir só estes destinos"], ["deny", "Bloquear estes destinos"]];
     const devices = this._deviceChoices.map(([id, label]) => [id, label]);
-    const entities = namedChoices(Object.values(this._hass.states ?? {}).map((state) => ({
+    const states = Object.values(this._hass.states ?? {});
+    const choice = (state) => ({
       id: state.entity_id,
       name: state.attributes.friendly_name ?? state.entity_id,
-    })));
+    });
+    const entities = namedChoices(states.map(choice));
+    const voiceDomains = new Set(["light", "climate", "fan", "humidifier", "media_player"]);
+    const voiceCovers = new Set(["blind", "curtain", "shade", "shutter", "awning"]);
+    const voiceEntities = namedChoices(states.filter(({entity_id, attributes}) => {
+      const domain = entity_id.split(".", 1)[0];
+      return voiceDomains.has(domain) || (domain === "cover" && voiceCovers.has(attributes.device_class));
+    }).map(choice));
+    const catalog = this._controlSpeakers();
     const rows = this._rows(key, "rules", {
       title: "Nova regra",
       fields: {name: "", mode: "allow", source_areas: [], source_devices: [], entities: [], devices: [], areas: []},
       describe: (row) => [modes.find(([id]) => id === row.mode)?.[1], this._originNames(row) || "Escolha a origem"].join(" · "),
       removeLabel: "Remover regra",
-    }, (row, change) => el("div", {class: "row"},
-      el("div", {class: "grid"}, editText("Nome da regra", row.name, (value) => change("name", value)),
-        field("Modo", selectControl(row.mode, modes, (value) => change("mode", value)))),
-      el("div", {class: "grid"}, ...this._shortcutOriginFields(row, change)),
-      pickMany("Cômodos de destino", row.areas, this._areaChoices, (value) => change("areas", value)),
-      pickMany("Dispositivos de destino", row.devices, devices, (value) => change("devices", value), true),
-      pickMany("Entidades de destino", row.entities, entities, (value) => change("entities", value), "entity")),
+    }, (row, change) => {
+      const extras = el("div", {hidden: row.mode === "deny"},
+        this._speakerExceptions(row.speaker_exceptions, change, catalog, devices, voiceEntities));
+      return el("div", {class: "row"},
+        el("div", {class: "grid"}, editText("Nome da regra", row.name, (value) => change("name", value)),
+          field("Modo", selectControl(row.mode, modes, (value) => {
+            change("mode", value);
+            extras.hidden = value === "deny";
+          }))),
+        el("div", {class: "grid"}, ...this._shortcutOriginFields(row, change)),
+        pickMany("Cômodos de destino", row.areas, this._areaChoices, (value) => change("areas", value)),
+        pickMany("Dispositivos de destino", row.devices, devices, (value) => change("devices", value), true),
+        pickMany("Entidades de destino", row.entities, entities, (value) => change("entities", value), "entity"),
+        extras);
+    },
     "Adicionar regra");
     return [region("Controle por origem",
       "Escolha de onde pode vir cada pedido e quais destinos o agente pode controlar.",
       toggle("Ativar restrições", this._draft.fields[key]?.enabled ?? false,
         (value) => this._update(key, {...this._draft.fields[key], enabled: value})),
-      el("p", {}, "O destino deve constar em todas as regras de permissão aplicáveis. Qualquer bloqueio prevalece. Uma permissão sem destinos bloqueia o controle."),
+      el("p", {}, "O destino deve constar em todas as regras de permissão aplicáveis, considerando os destinos extras da voz reconhecida. Qualquer bloqueio prevalece."),
+      el("p", {}, "Com a voz reconhecida, regras de permissão podem liberar destinos extras de iluminação, climatização, ventilação, umidificação, mídia e cortinas ou persianas. Interruptores, portas e portões seguem as permissões da origem."),
       el("p", {}, "Scripts, cenas e outros controles indiretos ficam indisponíveis para origens restritas."),
       el("p", {}, "Associe este perfil a todas as palavras de ativação do satélite e desative a preferência por comandos locais no assistente de voz."),
       el("p", {}, "Automações nativas acionadas por frase rodam antes deste agente. Restrinja essas automações pela origem ou desative-as para isolar o controle."),

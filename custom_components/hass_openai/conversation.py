@@ -260,7 +260,9 @@ class OpenAIConversationEntity(
         decisions = None
         failure = None
         llm_apis = options.get(CONF_LLM_HASS_API)
-        control_policy = OriginControlPolicy.for_origin(self.hass, options, user_input.device_id)
+        control_policy = OriginControlPolicy.for_origin(self.hass, options, user_input.device_id, speaker)
+        if trace and control_policy and control_policy.speaker_rule_names:
+            trace.step("speaker_exception", name=" · ".join(control_policy.speaker_rule_names))
         route_settings = options.get(CONF_CONVERSATION_ROUTES, {})
         shortcut_settings = options.get(CONF_CONVERSATION_SHORTCUTS, {})
         routes = ()

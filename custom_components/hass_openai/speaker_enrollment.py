@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from io import BytesIO
 import re
 from typing import Any
-from uuid import NAMESPACE_URL, uuid5
+from uuid import uuid4
 import wave
 
 from aiohttp import ClientError, ClientTimeout
@@ -219,7 +219,7 @@ async def async_enroll_voice(
     if matches:
         speaker_id = matches[0]["id"]
     else:
-        speaker_id = uuid5(NAMESPACE_URL, "hass-openai/voice/" + name.casefold()).hex
+        speaker_id = uuid4().hex
         await _request(hass, options, "PUT", f"speakers/{speaker_id}", name=name)
     await _request(hass, options, "POST", f"speakers/{speaker_id}/samples", audio=audio)
     return speaker_id

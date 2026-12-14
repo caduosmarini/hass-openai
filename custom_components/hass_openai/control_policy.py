@@ -12,18 +12,22 @@ from homeassistant.auth.models import User
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components.conversation.const import DOMAIN as ASSISTANT
 from homeassistant.components.homeassistant.exposed_entities import DATA_EXPOSED_ENTITIES
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import ATTR_DEVICE_CLASS, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State, valid_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er, intent, llm
 
 from .const import CONF_ORIGIN_CONTROL_POLICY, DOMAIN
 from .instructions import async_origin_area_id
+from .speaker_recognition import SpeakerRecognition
 
 
 _DENIED = "This target or operation is not permitted for this voice device."
 _OPAQUE_PLATFORMS = {"command_line", "template", "switch_as_x", "universal"}
 _LIST_LIMIT = 80
+_VOICE_EXTRA_DOMAINS = frozenset({"light", "climate", "fan", "humidifier", "media_player"})
+_VOICE_EXTRA_COVER_CLASSES = frozenset({"awning", "blind", "curtain", "shade", "shutter"})
+SPEAKER_EXCEPTIONS = "speaker_exceptions"
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +90,7 @@ class TargetRule:
     entities: frozenset[str]
     devices: frozenset[str]
     areas: frozenset[str]
+    speaker_extras: tuple[TargetRule, ...] = ()
 
     def matches(self, entity_id: str, device_id: str | None, area_id: str | None) -> bool:
         return entity_id in self.entities or device_id in self.devices or area_id in self.areas
@@ -96,28 +101,49 @@ class OriginControlPolicy:
     """An intersection of matching allow rules with deny rules taking priority."""
 
     rules: tuple[TargetRule, ...]
+    speaker_rule_names: tuple[str, ...] = ()
 
     @classmethod
     def for_origin(
-        cls, hass: HomeAssistant, options: Mapping, device_id: str | None
+        cls, hass: HomeAssistant, options: Mapping, device_id: str | None,
+        speaker: SpeakerRecognition | None = None,
     ) -> OriginControlPolicy | None:
         """Look up restrictions using the actual conversation device ID."""
         data = options.get(CONF_ORIGIN_CONTROL_POLICY, {})
         if not data.get("enabled", False) or not device_id:
             return None
         area_id = async_origin_area_id(hass, device_id)
-        rules = tuple(
-            TargetRule(
+        rules = []
+        speaker_rule_names = []
+        for row in data.get("rules", ()):
+            if device_id not in row.get("source_devices", ()) and (
+                not area_id or area_id not in row.get("source_areas", ())
+            ):
+                continue
+            extras = ()
+            if row["mode"] == "allow" and speaker and speaker.speaker_id and speaker.speaker_source:
+                extras = tuple(
+                    TargetRule(
+                        "allow",
+                        frozenset(extra.get("entities", ())),
+                        frozenset(extra.get("devices", ())),
+                        frozenset(extra.get("areas", ())),
+                    )
+                    for extra in row.get(SPEAKER_EXCEPTIONS, ())
+                    if extra.get("speaker_id") == speaker.speaker_id
+                    and extra.get("speaker_source") == speaker.speaker_source
+                    and (extra.get("entities") or extra.get("devices") or extra.get("areas"))
+                )
+                if extras and (name := row.get("name")):
+                    speaker_rule_names.append(name)
+            rules.append(TargetRule(
                 row["mode"],
                 frozenset(row.get("entities", ())),
                 frozenset(row.get("devices", ())),
                 frozenset(row.get("areas", ())),
-            )
-            for row in data.get("rules", ())
-            if device_id in row.get("source_devices", ())
-            or (area_id and area_id in row.get("source_areas", ()))
-        )
-        return cls(rules) if rules else None
+                extras,
+            ))
+        return cls(tuple(rules), tuple(speaker_rule_names)) if rules else None
 
     def _target(self, hass: HomeAssistant, entity_id: str) -> tuple[State, er.RegistryEntry]:
         registry = er.async_get(hass)
@@ -126,8 +152,17 @@ class OriginControlPolicy:
         if not entry or not state or entry.disabled or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
             raise HomeAssistantError(_DENIED)
         area_id = entry.area_id or async_origin_area_id(hass, entry.device_id)
+        supports_voice_extra = state.domain in _VOICE_EXTRA_DOMAINS or (
+            state.domain == "cover"
+            and state.attributes.get(ATTR_DEVICE_CLASS) in _VOICE_EXTRA_COVER_CLASSES
+        )
         for rule in self.rules:
             matched = rule.matches(entity_id, entry.device_id, area_id)
+            if not matched and supports_voice_extra and rule.mode == "allow":
+                matched = any(
+                    extra.matches(entity_id, entry.device_id, area_id)
+                    for extra in rule.speaker_extras
+                )
             if matched != (rule.mode == "allow"):
                 raise HomeAssistantError(_DENIED)
         return state, entry
