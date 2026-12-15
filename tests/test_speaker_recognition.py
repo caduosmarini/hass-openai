@@ -70,19 +70,60 @@ class SpeakerRecognitionTest(IsolatedAsyncioTestCase):
         hass = SimpleNamespace(data={})
         chat = conversation.ChatLog(hass, "first-conversation")
         recognized = speaker_recognition.SpeakerRecognition(_TEXT, "cadu", "Cadu")
-        previous = speaker_recognition.previous_speaker_name
-        self.assertIsNone(previous(chat, "agent", "user", recognized.name))
+        previous = speaker_recognition.speaker_turn_history
+        self.assertEqual(previous(chat, "agent", "user", recognized), ())
 
-        for followup in (None, speaker_recognition.SpeakerRecognition("me chamou por quê?")):
-            prompt = _speaker_prompt(followup, previous(chat, "agent", "user", None))
-            self.assertIn('local voice recognition matched "Cadu"', prompt)
+        for followup in (speaker_recognition.SpeakerRecognition("quem eu sou?"), None):
+            prompt = _speaker_prompt(followup, previous(chat, "agent", "user", followup))
+            self.assertIn('{"status": "recognized", "name": "Cadu"}', prompt)
+            self.assertIn("An unknown current voice does not invalidate an earlier match", prompt)
             self.assertIn("Treat the current speaker as unknown", prompt)
             self.assertNotIn("Use this name for the current speaker", prompt)
+        next_recognized = speaker_recognition.SpeakerRecognition(_TEXT, "lucas", "Lucas")
+        self.assertEqual(previous(chat, "agent", "user", next_recognized), (
+            {"status": "recognized", "name": "Cadu"},
+            {"status": "unknown"},
+            {"status": "unavailable"},
+        ))
 
-        self.assertIsNone(previous(chat, "agent", "different-user", None))
-        self.assertIsNone(previous(chat, "another-agent", "user", None))
+        self.assertEqual(previous(chat, "agent", "different-user", None), ())
+        self.assertEqual(previous(chat, "another-agent", "user", None), ())
         next_chat = conversation.ChatLog(hass, "next-conversation")
-        self.assertIsNone(previous(next_chat, "agent", "user", None))
+        self.assertEqual(previous(next_chat, "agent", "user", None), ())
+
+    async def test_chime_is_trimmed_and_enrollment_keeps_full_utterance(self):
+        chime = b"\xff\x7f" * 8000
+        tail = b"\xff\x33" * 48000
+        full = chime + _SPEECH * 2 + tail
+        chunks = (full[:7001], full[7001:16537], full[16537:88001], full[88001:])
+        started = asyncio.Event()
+
+        async def stream():
+            for chunk in chunks:
+                yield chunk
+                await asyncio.sleep(0)
+
+        async def transcribe(metadata, audio):
+            self.assertEqual(b"".join([chunk async for chunk in audio]), full)
+            await asyncio.wait_for(started.wait(), timeout=1)
+            return stt.SpeechResult(_TEXT, stt.SpeechResultState.SUCCESS)
+
+        async def identify(hass, url, token, audio):
+            self.assertEqual(audio, _SPEECH * 2)
+            started.set()
+            return "cadu", "Cadu"
+
+        with (
+            patch.object(speaker_recognition, "_identify", identify),
+            patch.object(speaker_recognition, "_history_capture_active", return_value=True),
+        ):
+            await speaker_recognition.async_transcribe_with_speaker(
+                None, {CONF_SPEAKER_ID_URL: "http://speaker.local/api/identify"},
+                _METADATA, stream(), transcribe, profile=("entry", "stt"),
+            )
+        result = speaker_recognition.take_speaker(_TEXT)
+        self.assertEqual(result.name, "Cadu")
+        self.assertEqual(result.pcm, _SPEECH * 2 + tail)
 
     async def _transcribe(self, recognition_started: asyncio.Event, *, enabled: bool = True):
         async def stream():

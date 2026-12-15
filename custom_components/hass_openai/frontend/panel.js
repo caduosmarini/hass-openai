@@ -1521,7 +1521,7 @@ class HassOpenAIPanel extends HTMLElement {
     }}, "Gravar amostra");
     queueMicrotask(() => { if (list.isConnected) void load(); });
     return region("Vozes cadastradas",
-      "Grave até 8 segundos. Use o mesmo nome para adicionar outras amostras à pessoa.",
+      "Grave manualmente até 8 segundos. Use o mesmo nome para adicionar outras amostras à pessoa.",
       list, retention, field("Nome da pessoa", name),
       el("div", {class: "bar"}, record, save), preview, status);
   }
@@ -2332,7 +2332,7 @@ class HassOpenAIPanel extends HTMLElement {
           "De 0 a 100. Reduzir o limite remove os registros excedentes. Salve com 0 para desativar e apagar o histórico.")),
       toggle("Permitir cadastro de voz pelo histórico", this._draft.fields.speaker_history_samples,
         (enabled) => this._update("speaker_history_samples", enabled),
-        "Com o histórico ativo, trechos de até 2 segundos ficam na memória por até 10 minutos. Salve para ativar."),
+        "Com o histórico ativo, o áudio completo de cada pedido após os primeiros 0,5 segundo fica na memória por até 10 minutos. Pedidos que excedem o limite de áudio do identificador ficam sem amostra. Salve para ativar."),
       el("div", {class: "history-header"}, el("h3", {}, "Interações recentes"), refresh),
       list)];
   }
@@ -2377,14 +2377,14 @@ class HassOpenAIPanel extends HTMLElement {
     const status = el("p", {role: "status"});
     const save = el("button", {type: "button", class: "primary", disabled: !name.value.trim(), onclick: async () => {
       save.disabled = name.disabled = true;
-      status.textContent = "Cadastrando o trecho…";
+      status.textContent = "Cadastrando o áudio do pedido…";
       try {
         const result = await this._hass.callWS({type: "hass_openai/panel/enroll_voice", entry_id: profile.entryId,
           subentry_id: profile.id, name: name.value, sample: step.sample});
         details.replaceWith(el("p", {role: "status"}, result?.playback_saved === false
           ? "Amostra cadastrada. Não consegui guardar o áudio para reprodução." : "Amostra cadastrada."));
       } catch (error) {
-        status.textContent = formError(error, "Não foi possível cadastrar o trecho.");
+        status.textContent = formError(error, "Não foi possível cadastrar o áudio do pedido.");
         save.disabled = name.disabled = false;
       }
     }}, "Cadastrar amostra");

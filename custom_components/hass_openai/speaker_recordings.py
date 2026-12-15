@@ -12,9 +12,10 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .speaker_enrollment import MAX_SAMPLE_BYTES
+from .speaker_enrollment import MAX_STORED_RECORDING_BYTES
 
 MAX_RECORDINGS = 40
+_ENCODED_AUDIO_BUDGET = 16 * 1024 * 1024
 _STORE_KEY = f"{DOMAIN}.speaker_recordings"
 
 
@@ -56,7 +57,7 @@ class SpeakerRecordings:
     async def async_add(
         self, scope: str, speaker_id: str, audio: bytes, *, service_scope: str | None = None,
     ) -> bool:
-        if not 0 < len(audio) <= MAX_SAMPLE_BYTES:
+        if not 0 < len(audio) <= MAX_STORED_RECORDING_BYTES:
             return False
         row: _Recording = {
             "id": uuid4().hex,
@@ -70,6 +71,9 @@ class SpeakerRecordings:
         async with self._lock:
             rows = await self._async_load()
             updated = [row, *rows[: MAX_RECORDINGS - 1]]
+            total_bytes = sum(len(item["audio"]) for item in updated)
+            while total_bytes > _ENCODED_AUDIO_BUDGET:
+                total_bytes -= len(updated.pop()["audio"])
             await self._store.async_save(updated)
             self._rows = updated
         return True

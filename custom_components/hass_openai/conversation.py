@@ -80,7 +80,7 @@ from .routing_choices import TRIAGE_QUESTION, RoutingResult, async_route_request
 from .speaker_recognition import (
     CONF_SPEAKER_HISTORY_SAMPLES,
     SpeakerRecognition,
-    previous_speaker_name,
+    speaker_turn_history,
     remember_speaker_sample,
     take_speaker,
 )
@@ -105,16 +105,16 @@ _CORE_ASSIST_CONTEXT = re.compile(
 )
 
 def _speaker_prompt(
-    speaker: SpeakerRecognition | None, previous_name: str | None = None,
+    speaker: SpeakerRecognition | None, previous_turns: Sequence[Mapping[str, str]] = (),
 ) -> str:
-    """Distinguish the current recognition result from an earlier voice match."""
+    """Present each turn's recognition result without assuming speaker continuity."""
     if speaker is not None and speaker.name:
         current = (
             "Local voice recognition matched the current speaker to the enrolled voice "
             + json.dumps(speaker.name, ensure_ascii=False)
             + ". Use this name for the current speaker."
         )
-    elif speaker is not None or previous_name:
+    elif speaker is not None or previous_turns:
         current = (
             "Local voice recognition did not identify the current speaker."
             if speaker is not None
@@ -124,13 +124,16 @@ def _speaker_prompt(
     else:
         return ""
 
-    earlier = (
-        " Earlier in this conversation, the most recent successful local voice recognition "
-        "matched " + json.dumps(previous_name, ensure_ascii=False)
-        + ". This previous match explains where that name came from if asked. "
-        "It does not identify the current speaker."
-        if previous_name else ""
-    )
+    earlier = ""
+    if previous_turns:
+        earlier = (
+            " Previous requests in this conversation, oldest to newest: "
+            + json.dumps(previous_turns, ensure_ascii=False)
+            + ". Different people can use the same device or conversation. Each result describes "
+            "only its own request. An unknown current voice does not invalidate an earlier match. "
+            "If asked about a change, explain that the earlier voice matched and the current voice "
+            "was not identified, when that is what the results say. Do not call it an earlier mistake."
+        )
     return (
         current + earlier
         + " When asked about speaker recognition, report these results directly. "
@@ -269,10 +272,7 @@ class OpenAIConversationEntity(
         routes = ()
         shortcuts = ()
         request_user_id = llm_context.context.user_id if llm_context.context else None
-        earlier_speaker = previous_speaker_name(
-            chat_log, self.subentry.subentry_id, request_user_id,
-            speaker.name if speaker is not None else None,
-        )
+        earlier_speakers = speaker_turn_history(chat_log, self.subentry.subentry_id, request_user_id, speaker)
         if user_input.text.strip():
             try:
                 routes = async_eligible_decision_questions(
@@ -374,7 +374,7 @@ class OpenAIConversationEntity(
         origin = "\n\n".join(filter(None, (
             async_origin_instructions(self.hass, options, user_input.device_id),
             async_voice_conversation_instructions(self.hass, self.entry),
-            _speaker_prompt(speaker, earlier_speaker),
+            _speaker_prompt(speaker, earlier_speakers),
         )))
         voice_progress = (
             _VOICE_PROGRESS_INSTRUCTIONS

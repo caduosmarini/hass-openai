@@ -1,6 +1,7 @@
 """Optional local speaker identification alongside speech transcription."""
 
 import asyncio
+from collections import deque
 from collections.abc import AsyncIterable, Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -19,13 +20,17 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 
-from .const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
-from .speaker_enrollment import speaker_endpoint
+from .const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL, DOMAIN
+from .conversation_history import history_limit
+from .speaker_enrollment import MAX_STORED_RECORDING_BYTES, speaker_endpoint
 from .speaker_recordings import recording_service_scope
 
 _RATE = 16000
 _FRAME_BYTES = 640  # 20 ms, 16-bit mono PCM.
 _MAX_BYTES = _RATE * 2 * 2
+_LEADING_SKIP_BYTES = _RATE  # First 500 ms of capture, at 16 kHz and 16 bits.
+_MAX_HISTORY_PCM_BYTES = MAX_STORED_RECORDING_BYTES - 44
+_HISTORY_PCM_BUDGET = 16 * 1024 * 1024
 _MIN_BYTES = _RATE  # Let the server reject undersized or low-confidence samples.
 _MIN_ENERGY = 150**2
 _IDENTIFY_TIMEOUT = ClientTimeout(total=2)
@@ -69,21 +74,37 @@ def take_speaker(text: str) -> SpeakerRecognition | None:
     return result if result is not None and result.text == text.strip() else None
 
 
-def previous_speaker_name(
+def speaker_turn_history(
     chat_log: conversation.ChatLog,
     profile_id: str,
     user_id: str | None,
-    current_name: str | None,
-) -> str | None:
-    """Keep the most recent voice match for the lifetime of this chat log."""
-    names = chat_log.hass.data.setdefault(_CONVERSATION_SPEAKERS_KEY, {})
+    result: SpeakerRecognition | None,
+) -> tuple[dict[str, str], ...]:
+    """Record speaker outcomes in order for the lifetime of this chat log."""
+    histories = chat_log.hass.data.setdefault(_CONVERSATION_SPEAKERS_KEY, {})
     key = (id(chat_log), profile_id, user_id)
-    previous_name = names.get(key)
-    if current_name:
-        if previous_name is None:
-            finalize(chat_log, names.pop, key, None)
-        names[key] = current_name
-    return previous_name
+    turns = histories.get(key)
+    if turns is None:
+        if result is None:
+            return ()
+        turns = histories[key] = deque(maxlen=8)
+        finalize(chat_log, histories.pop, key, None)
+    previous = tuple(turns)
+    if result is not None and result.name:
+        turns.append({"status": "recognized", "name": result.name})
+    else:
+        turns.append({"status": "unknown" if result is not None else "unavailable"})
+    return previous
+
+
+def _history_capture_active(hass: HomeAssistant) -> bool:
+    return any(
+        subentry.subentry_type == conversation.DOMAIN
+        and subentry.data.get(CONF_SPEAKER_HISTORY_SAMPLES) is True
+        and history_limit(subentry.data)
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        for subentry in entry.subentries.values()
+    )
 
 
 def _supports_recognition(metadata: stt.SpeechMetadata) -> bool:
@@ -107,11 +128,16 @@ def _wav_sample(audio: bytes) -> bytes:
 def remember_speaker_sample(
     hass: HomeAssistant, result: SpeakerRecognition, agent: tuple[str, str],
 ) -> str | None:
-    """Hold a short sample in memory for manual enrollment."""
+    """Hold a complete utterance in memory for manual enrollment."""
     if not result.pcm or result.transcription_profile is None:
         return None
     samples = hass.data.setdefault(_SAMPLES_KEY, {})
-    if len(samples) >= _MAX_RECENT_SAMPLES:
+    total_bytes = sum(len(value[2]) for value in samples.values())
+    while samples and (
+        len(samples) >= _MAX_RECENT_SAMPLES
+        or total_bytes + len(result.pcm) > _HISTORY_PCM_BUDGET
+    ):
+        total_bytes -= len(next(iter(samples.values()))[2])
         forget_speaker_sample(hass, next(iter(samples)))
     key = uuid4().hex
 
@@ -198,15 +224,24 @@ async def async_transcribe_with_speaker(
         return await transcribe(metadata, stream)
     token = options.get(CONF_SPEAKER_ID_TOKEN) or ""
     pending: asyncio.Task[tuple[str, str] | None] | None = None
-    pcm: bytes | None = None
+    history_audio = bytearray() if profile and _history_capture_active(hass) else None
+    complete = heard_speech = False
 
     async def sample() -> AsyncIterable[bytes]:
-        nonlocal pending, pcm
+        nonlocal pending, history_audio, complete, heard_speech
         prefix = bytearray()
-        heard_speech = False
+        skip = _LEADING_SKIP_BYTES
         async for chunk in stream:
-            if pending is None:
-                prefix.extend(chunk)
+            discarded = min(skip, len(chunk))
+            skip -= discarded
+            trimmed = memoryview(chunk)[discarded:]
+            if history_audio is not None:
+                if len(history_audio) + len(trimmed) > _MAX_HISTORY_PCM_BYTES:
+                    history_audio = None
+                else:
+                    history_audio.extend(trimmed)
+            if pending is None and trimmed:
+                prefix.extend(trimmed)
                 if not heard_speech:
                     offset = 0
                     while offset + _FRAME_BYTES <= len(prefix):
@@ -217,13 +252,14 @@ async def async_transcribe_with_speaker(
                         offset += _FRAME_BYTES
                     del prefix[:offset]
                 if heard_speech and len(prefix) >= _MAX_BYTES:
-                    pcm = bytes(prefix[:_MAX_BYTES])
-                    pending = asyncio.create_task(_identify(hass, endpoint, token, pcm))
+                    pending = asyncio.create_task(
+                        _identify(hass, endpoint, token, bytes(prefix[:_MAX_BYTES]))
+                    )
                     prefix.clear()
             yield chunk
         if pending is None and heard_speech and len(prefix) >= _MIN_BYTES:
-            pcm = bytes(prefix[:len(prefix) & ~1])
-            pending = asyncio.create_task(_identify(hass, endpoint, token, pcm))
+            pending = asyncio.create_task(_identify(hass, endpoint, token, bytes(prefix[:len(prefix) & ~1])))
+        complete = True
 
     try:
         result = await transcribe(metadata, sample())
@@ -231,7 +267,9 @@ async def async_transcribe_with_speaker(
             match = pending.result() if pending is not None and pending.done() else None
             _current.set(SpeakerRecognition(
                 result.text.strip(), *(match or (None, None)),
-                pcm=pcm if profile and pcm and len(pcm) >= _RATE * 2 else None,
+                pcm=bytes(history_audio[:len(history_audio) & ~1])
+                if complete and heard_speech and history_audio and len(history_audio) >= _RATE * 2
+                else None,
                 transcription_profile=profile,
                 speaker_source=speaker_policy_source(options) if match else None,
             ))
