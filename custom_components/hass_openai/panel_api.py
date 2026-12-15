@@ -1814,6 +1814,7 @@ def async_register_panel_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _async_history)
     websocket_api.async_register_command(hass, _async_voices)
     websocket_api.async_register_command(hass, _async_voice_samples)
+    websocket_api.async_register_command(hass, _async_delete_voice)
     websocket_api.async_register_command(hass, _async_voice_recording)
     websocket_api.async_register_command(hass, _async_enroll_voice)
     websocket_api.async_register_command(hass, _async_preview)

@@ -8,11 +8,16 @@ import wave
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
+from homeassistant.components import websocket_api
 from homeassistant.exceptions import Unauthorized
 
 from custom_components.hass_openai import speaker_enrollment
 from custom_components.hass_openai.const import CONF_SPEAKER_ID_TOKEN, CONF_SPEAKER_ID_URL
-from custom_components.hass_openai.panel_api import _async_delete_voice, _async_voice_samples
+from custom_components.hass_openai.panel_api import (
+    _async_delete_voice,
+    _async_voice_samples,
+    async_register_panel_api,
+)
 
 _BUFFER = BytesIO()
 with wave.open(_BUFFER, "wb") as _file:
@@ -113,3 +118,19 @@ class SpeakerSampleApiTest(IsolatedAsyncioTestCase):
         for message in ({"id": 1}, {"id": 1, "index": 0}):
             with self.assertRaises(Unauthorized):
                 _async_delete_voice(None, connection, message)
+
+    def test_panel_registers_voice_delete_websocket(self):
+        hass = SimpleNamespace(data={})
+        async_register_panel_api(hass)
+        command = "hass_openai/panel/delete_voice"
+        handler, schema = hass.data[websocket_api.DOMAIN][command]
+        self.assertIs(handler, _async_delete_voice)
+        message = {
+            "id": 1,
+            "type": command,
+            "entry_id": "entry",
+            "subentry_id": "stt-profile",
+            "speaker_id": "cadu",
+            "index": 0,
+        }
+        self.assertEqual(schema(message), message)
